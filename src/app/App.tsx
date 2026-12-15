@@ -101,6 +101,7 @@ type SupplierOption = {
 };
 
 type SupplierService = {
+  is_paid?:boolean;
   id: number;
   prestation: string;
   service_date: string;
@@ -332,6 +333,7 @@ const CREATE_VISIBLE_FIELDS: Record<string, string[]> = {
     'location', 'city', 'address',
   ],
   accounts: [
+    'vat_number',
     'name', 'company', 'company_name', 'account_name',
     'sector', 'industry', 'account_type', 'type',
     'email', 'email_address', 'phone', 'toll_free_phone', 'mobile', 'telephone',
@@ -339,8 +341,7 @@ const CREATE_VISIBLE_FIELDS: Record<string, string[]> = {
   ],
   opportunities: [
     'word_count', 'name', 'label', 'title', 'subject', 'account_id',
-    'amount', 'value', 'value_eur', 'revenue', 'budget', 'stage',
-    'unit_price', 'subcontract_unit_price',
+    'stage','unit_price',
     'task_type', 'service_type', 'type', 'category', 'out_date',
   ],
   suppliers: [
@@ -358,7 +359,7 @@ const CREATE_VISIBLE_FIELDS: Record<string, string[]> = {
     'language_pairs', 'word_rate', 'flat_rate',
   ],
   abstract_invoices: [
-    'account_id', 'invoice_number', 'amount', 'vat', 'sent_date', 'payment_date', 'paid',
+    'sent_date','payment_date','paid','purchase_order',
   ],
   invoices: [
     'customer_name', 'invoice_number', 'total_ttc', 'vat', 'sent_date', 'payment_date', 'paid',
@@ -379,7 +380,7 @@ function shouldShowColumnInModal(
   payload: RecordModalPayload,
   columnName: string
 ) {
-  if (payload.mode === 'create') {
+  {
     if (payload.table === 'opportunities' && columnName === 'account_id') return false;
     if (['abstract_invoices', 'invoices'].includes(payload.table) &&
         ['account_id', 'customer_id', 'client_id', 'account_name', 'customer_name', 'client', 'client_name'].includes(columnName)) return false;
@@ -397,28 +398,6 @@ function shouldShowColumnInModal(
     return false;
   }
 
-  if (
-    payload.mode === 'edit' &&
-    GLOBAL_EDIT_HIDDEN_FIELDS.has(columnName)
-  ) {
-    return false;
-  }
-
-  if (
-    payload.table === 'accounts' &&
-    payload.mode === 'edit' &&
-    ACCOUNT_EDIT_HIDDEN_FIELDS.has(columnName)
-  ) {
-    return false;
-  }
-
-  if (
-    payload.table === 'opportunities' &&
-    payload.mode === 'edit' &&
-    OPPORTUNITY_EDIT_HIDDEN_FIELDS.has(columnName)
-  ) {
-    return false;
-  }
 
   if (
     payload.table === 'accounts' &&
@@ -436,7 +415,6 @@ function shouldShowColumnInModal(
   }
 
   if (
-    payload.mode === 'create' &&
     CREATE_HIDDEN_FIELDS.has(columnName)
   ) {
     return false;
@@ -448,7 +426,6 @@ function shouldShowColumnInModal(
    */
   if (
     payload.table === 'opportunities' &&
-    payload.mode === 'create' &&
     [
       'language',
       'languages',
@@ -939,14 +916,20 @@ function normalizeRows(
     const normalized: EntityRow = {
       _id: row._id,
       _entity: row._entity,
+      _contacts:row._contacts,
     };
 
     columns.forEach((column, index) => {
       normalized[column] = values[index] ?? '—';
     });
-
     return normalized;
   });
+}
+
+function MonthRows({rows,index,children}:any){
+  const month=(r:any)=>String(r?._created_at||r?.date_envoi||'').slice(0,7)
+  const m=month(rows[index])
+  return <>{(!index||m!==month(rows[index-1]))&&<tr className="bg-slate-100 text-slate-600"><th colSpan={10} className="p-3 capitalize">{m?new Date(m+'-01T12:00').toLocaleDateString('fr-FR',{month:'long',year:'numeric'}):'Sans date'}</th></tr>}{children}</>
 }
 
 type SortDirection = 'asc' | 'desc';
@@ -1166,6 +1149,7 @@ function DataTable({
                       className="px-4 py-3"
                     >
                       {formatValue(row[column])}
+                      {column===columns[0]&&Array.isArray(row._contacts)&&<details onClick={e=>e.stopPropagation()}><summary>{row._contacts.length} contacts</summary>{row._contacts.map((n,i)=><div key={i}>{n}</div>)}</details>}
                     </td>
                   ))}
                 </tr>
@@ -1332,12 +1316,14 @@ function SummaryPanel({ summaryCards, authToken }: { summaryCards: DashboardStat
 
 
 function SupplierMonthlyServicesModal({
+  edit,
   supplier,
   token,
   onTokenRefresh,
   onClose,
   onSaved,
 }: {
+  edit:()=>void;
   supplier: EntityRow;
   token: string;
   onTokenRefresh: (data: AuthResponse) => void;
@@ -1346,6 +1332,7 @@ function SupplierMonthlyServicesModal({
 }) {
   const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [services, setServices] = useState<SupplierService[]>([]);
+  const [paid,setPaid]=useState<Record<string,boolean>>({})
   const [amounts, setAmounts] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -1373,6 +1360,7 @@ function SupplierMonthlyServicesModal({
 
         if (cancelled) return;
         setServices(data.services || []);
+        setPaid(Object.fromEntries((data.services||[]).map((s:any)=>[serviceKey(s),!!s.is_paid])))
         setAmounts(
           Object.fromEntries(
             (data.services || []).map((service) => [serviceKey(service), String(service.amount ?? 0)]),
@@ -1404,7 +1392,7 @@ function SupplierMonthlyServicesModal({
 
     try {
       const changedServices = services.filter(
-        (service) => Number(amounts[serviceKey(service)] || 0) !== Number(service.amount || 0),
+        (s:any)=>paid[serviceKey(s)]!==!!s.is_paid||Number(amounts[serviceKey(s)])!==Number(s.amount),
       );
 
       await Promise.all(
@@ -1414,6 +1402,7 @@ function SupplierMonthlyServicesModal({
             {
               method: 'PATCH',
               body: JSON.stringify({
+                [service.amount_column+'_paid']:paid[serviceKey(service)],
                 [service.amount_column]: Number(amounts[serviceKey(service)] || 0),
               }),
             },
@@ -1426,6 +1415,7 @@ function SupplierMonthlyServicesModal({
       setServices((current) =>
         current.map((service) => ({
           ...service,
+          is_paid:paid[serviceKey(service)],
           amount: Number(amounts[serviceKey(service)] || 0),
         })),
       );
@@ -1513,7 +1503,7 @@ function SupplierMonthlyServicesModal({
                         <div className="text-xs text-[#8A8582]">{service.type_prestation}</div>
                       </td>
                       <td className="px-4 py-3">{service.langue}</td>
-                      <td className="px-4 py-3">{service.role}</td>
+                      <td>{service.role} <label><input type="checkbox" checked={!!paid[serviceKey(service)]} onChange={e=>setPaid({...paid,[serviceKey(service)]:e.target.checked})}/> {paid[serviceKey(service)]?'Payé':'À payer'}</label></td>
                       <td className="px-4 py-2">
                         <div className="flex items-center justify-end gap-2">
                           <input
@@ -1539,6 +1529,7 @@ function SupplierMonthlyServicesModal({
         </div>
 
         <div className="flex flex-wrap items-center gap-3 border-t border-[#E8E3DF] px-6 py-4">
+          <button onClick={edit}>Modifier la fiche et les tarifs</button>
           <button
             type="button"
             onClick={deleteSupplier}
@@ -1550,6 +1541,7 @@ function SupplierMonthlyServicesModal({
           </button>
           <div className="text-sm text-[#6B6764]">
             Total du mois : <span className="ml-2 font-serif text-2xl font-semibold text-[#2F2F2F]">{formatCurrency(total)}</span>
+          <label><input type="checkbox" checked={!!services.length&&services.every(s=>paid[serviceKey(s)])} onChange={e=>setPaid(Object.fromEntries(services.map(s=>[serviceKey(s),e.target.checked])))}/> Tout régler</label>
           </div>
           <button
             type="button"
@@ -2137,29 +2129,6 @@ function InvoicesQuickTable({
     }
   }
 
-  async function deleteInvoice(row: InvoiceRow) {
-    const confirmed = window.confirm(
-      `Supprimer la facture ${row.reference || `#${row._id}`} ? Cette action la retirera des listes du CRM.`
-    );
-
-    if (!confirmed) return;
-
-    setSavingRowId(row._id);
-    setError(null);
-
-    try {
-      await api(
-        `/records/${row._entity}/${row._id}`,
-        { method: 'DELETE' },
-        token,
-      );
-      await onSaved();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Suppression impossible');
-    } finally {
-      setSavingRowId(null);
-    }
-  }
 
   return (
     <div className="space-y-4">
@@ -2262,11 +2231,11 @@ function InvoicesQuickTable({
                   </td>
                 </tr>
               ) : (
-                sortedRows.map((row) => {
+                sortedRows.map((row,index) => {
                   const saving = savingRowId === row._id;
 
                   return (
-                    <tr key={row._id} className="border-t border-slate-100 text-slate-700">
+                    <MonthRows key={row._id} rows={sortedRows} index={index}><tr style={{background:/^\d{4}-/.test(String(row.date_paiement))||/^(payé|réglé)/i.test(row.statut||'')?'#dcfce7':/retard|refus/i.test(row.statut||'')?'#ffe4e6':'#fff7ed'}}>
                       <td className="px-4 py-3">
                         <input
                           type="checkbox"
@@ -2275,7 +2244,7 @@ function InvoicesQuickTable({
                           onChange={() => toggleRow(row._id)}
                         />
                       </td>
-                      <td className="px-4 py-3">{formatValue(row.reference)}</td>
+                      <td className="px-4 py-3">{(row as any)._type==='CreditNote'?'Avoir · ':''}{formatValue(row.reference)}</td>
                       <td className="px-4 py-3">{formatValue(row.client)}</td>
                       <td className="px-4 py-3">{formatValue(row.montant)}</td>
                       <td className="px-4 py-3">{formatValue(row.tva)}</td>
@@ -2334,19 +2303,12 @@ function InvoicesQuickTable({
                           >
                             Générer facture
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => deleteInvoice(row)}
-                            disabled={saving}
-                            aria-label={`Supprimer la facture ${row.reference || row._id}`}
-                            title="Supprimer"
-                            className="rounded-xl border border-rose-200 p-2 text-rose-700 hover:bg-rose-50 disabled:opacity-50"
-                          >
-                            <Trash2 className="size-4" />
-                          </button>
+                          <button disabled={saving} onClick={async()=>{if(!confirm('Créer un avoir intégral pour '+row.reference+' ?'))return
+                            try{await api('/records/abstract_invoices',{method:'POST',body:JSON.stringify({_credit:row._id})},token);await onSaved()}catch(e){setError(String(e))}
+                          }}>Avoir</button>
                         </div>
                       </td>
-                    </tr>
+                    </tr></MonthRows>
                   );
                 })
               )}
@@ -2391,12 +2353,12 @@ function InvoiceGenerationModal({
     invoice_date: formatDateForInput(invoice.date_envoi) || new Date().toISOString().slice(0, 10),
     client_name: invoice.client || '',
     client_address: '',
-    vat_rate: Number(String(invoice.tva || '20').replace('%', '')) || 20,
-    greeting: 'Madame,',
+    vat_rate: Number((invoice as any)._vat??20),
+    greeting: (invoice as any)._locale==='en'?'Dear Sir or Madam,':'Madame,',
   });
 
   const [lines, setLines] = useState<InvoiceGenerationLine[]>(() =>
-    invoices.map((item) => ({
+    invoices.flatMap((item:any) => item._lines?.length?item._lines.map((l:any)=>({...l,service_date:formatDateForInput(l.service_date),prestation:l.prestation+(l.word_count!=null?' · '+l.word_count+(item._locale==='en'?' words':' mots'):'')})):({
       service_date: formatDateForInput(item.date_envoi),
       purchase_order: item.reference || '',
       prestation: 'Traduction',
@@ -2680,7 +2642,7 @@ function InvoiceGenerationModal({
             disabled={einvoiceSaving}
             className="rounded-2xl border border-[#8B0E3F] px-5 py-3 text-sm font-medium text-[#8B0E3F] hover:bg-[#8B0E3F]/5 disabled:opacity-60"
           >
-            {einvoiceSaving ? 'Préparation...' : 'Envoyer facture électronique'}
+            {einvoiceSaving ? 'Préparation...' : 'Préparer pour Axonaut (sans envoi)'}
           </button>
 
           <button
@@ -3077,20 +3039,31 @@ function EditRecordModal({
   onDelete: () => void;
 }) {
   const [form, setForm] = useState<Record<string, any>>(payload.record);
+  const [available,setAvailable]=useState<any>({lines:[]})
+  const billing=payload.table==='abstract_invoices'&&payload.mode==='create'
+  const month=form._month||new Date().toISOString().slice(0,7)
+  const ids:number[]=form._ids||[]
+  useEffect(()=>{
+    if(!billing||!form._account_id)return
+    const c=new AbortController()
+    setAvailable({lines:[]})
+    fetch(API_URL+'/records/options/billable?account='+form._account_id+'&month='+month,{signal:c.signal,headers:{Authorization:'Bearer '+token}})
+      .then(r=>r.json()).then(data=>setAvailable({lines:[],...data})).catch(e=>{if(!c.signal.aborted)setAvailable({lines:[],message:e.message})})
+    return ()=>c.abort()
+  },[billing,month,form._account_id,token])
   const [userOptions, setUserOptions] = useState<UserOption[]>([]);
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>([]);
   const [customLanguage, setCustomLanguage] = useState('');
   const [accountOptions, setAccountOptions] = useState<{ id: string | number; label: string }[]>([]);
   const [accountOptionsError, setAccountOptionsError] = useState<string | null>(null);
   const [supplierOptions, setSupplierOptions] = useState<SupplierOption[]>([]);
-  const [selectedSupplierId, setSelectedSupplierId] = useState('');
   const [supplierOptionsError, setSupplierOptionsError] = useState<string | null>(null);
 
   useEffect(() => {
     setForm(payload.record);
-    setSelectedLanguages([]);
     setCustomLanguage('');
-    setSelectedSupplierId('');
+    setSelectedLanguages(payload.table==='opportunities' && payload.mode==='edit' ? [payload.record.languages||''] : []);
+    setCosts([payload.mode==='edit'?payload.record:{}]);
   }, [payload.record, payload.table, payload.mode]);
 
   useEffect(() => {
@@ -3119,7 +3092,7 @@ function EditRecordModal({
   }, [payload.columns, token]);
 
   useEffect(() => {
-    if (!['opportunities', 'abstract_invoices', 'invoices'].includes(payload.table) || payload.mode !== 'create') return;
+    if(!['opportunities','abstract_invoices','invoices'].includes(payload.table))return
     const controller = new AbortController();
     setAccountOptionsError(null);
     fetch(`${API_URL}/records/options/accounts`, {
@@ -3139,7 +3112,7 @@ function EditRecordModal({
   }, [payload.table, payload.mode, token]);
 
   useEffect(() => {
-    if (payload.table !== 'opportunities' || payload.mode !== 'create') return;
+    if(payload.table!=='opportunities')return;
     const controller = new AbortController();
     setSupplierOptionsError(null);
     fetch(`${API_URL}/records/options/suppliers`, {
@@ -3158,75 +3131,35 @@ function EditRecordModal({
     return () => controller.abort();
   }, [payload.table, payload.mode, token]);
 
-  const compatibleSupplierOptions = useMemo(() => {
-    if (selectedLanguages.length === 0) return supplierOptions;
-    const normalizePair = (value: string) => value.toUpperCase().replace(/\s+/g, '').replace(/→|=>|\//g, '>');
-    return supplierOptions.filter((supplier) => {
-      const configured = String(supplier.language_pairs || '')
-        .split(/[,;\n]+/)
-        .map(normalizePair)
-        .filter(Boolean);
-      return configured.length === 0 || selectedLanguages.every((pair) => configured.includes(normalizePair(pair)));
-    });
-  }, [supplierOptions, selectedLanguages]);
-
-  function selectSupplier(id: string) {
-    setSelectedSupplierId(id);
-    const supplier = supplierOptions.find((item) => String(item.id) === id);
-    if (!supplier) return;
-
-    const words = Math.max(0, Number(form.word_count) || 0);
-    const rate = Math.max(0, Number(supplier.word_rate) || 0);
-    const flatRate = Math.max(0, Number(supplier.flat_rate) || 0);
-    setForm((current) => ({
-      ...current,
-      subcontractant: supplier.label,
-      stwc1: words,
-      subcontractant_unit_price: rate,
-      subcontractant_forfait: flatRate || '',
-      subcontractant_total: flatRate || words * rate,
-    }));
+  const [costs,setCosts]=useState<any[]>([])
+  const pairKey=(s:string)=>s.toUpperCase().replace(/\s/g,'').replace(/→|=>|\//g,'>')
+  function changeCost(i:number,patch:any){
+    setCosts(prev=>selectedLanguages.map((_,j)=>j===i?{...prev[j],...patch}:prev[j]||{}))
   }
-
-  useEffect(() => {
-    if (!selectedSupplierId) return;
-    const supplier = supplierOptions.find((item) => String(item.id) === selectedSupplierId);
-    if (!supplier) return;
-    const words = Math.max(0, Number(form.word_count) || 0);
-    const rate = Math.max(0, Number(supplier.word_rate) || 0);
-    const flatRate = Math.max(0, Number(supplier.flat_rate) || 0);
-    setForm((current) => ({
-      ...current,
-      stwc1: words,
-      subcontractant_total: flatRate || words * rate,
-    }));
-  }, [form.word_count, selectedSupplierId, supplierOptions]);
-
-  const opportunityMargin = useMemo(() => {
-    if (payload.table !== 'opportunities') {
-      return null;
+  function line(i:number){
+    const c=costs[i]||{}, words=Number(form.word_count||0)
+    const rate=Number(c.subcontractant_unit_price||0)
+    return {subcontractant:c.subcontractant||null,subcontractant_unit_price:rate,stwc1:words,
+      subcontractant_forfait:c.subcontractant_forfait||null,
+      subcontractant_total:Number((Number(c.subcontractant_forfait)||words*rate).toFixed(2))}
+  }
+  const unchanged=(key:string)=>payload.mode==='edit'&&form[key]===payload.record[key]
+  const amount=unchanged('word_count')&&unchanged('unit_price')?Number(form.amount||0):Math.round(Number(form.word_count||0)*Number(form.unit_price||0)*100+1e-8)/100
+  function submit(){
+    if(saving)return
+    if(billing)return onSave({...form,_month:month,vat:form.vat??20,locale:form.locale||'fr'})
+    if(payload.table!=='opportunities')return onSave(form)
+    if(payload.mode==='create'&&!selectedLanguages.length&&!form.name&&!form._account_id)return onClose()
+    if(!selectedLanguages.length||selectedLanguages.some(x=>!x.trim()))return alert('Choisis une paire de langues.')
+    const data={...form,amount}
+    if(payload.mode==='edit'){
+      const changed=costs[0]!==payload.record||!unchanged('word_count')
+      const next={...data,...(changed?line(0):{}),languages:selectedLanguages[0]}
+      return onSave(Object.fromEntries(Object.entries(next).filter(([k,v])=>v!==payload.record[k]).concat([['name',form.name]])))
     }
-
-    const sellingPrice = Number(form.unit_price);
-    const subcontractPrice = Number(
-      form.subcontractant_unit_price ?? form.subcontract_unit_price
-    );
-
-    if (!Number.isFinite(sellingPrice) || sellingPrice <= 0) {
-      return null;
-    }
-
-    const cost = Number.isFinite(subcontractPrice)
-      ? subcontractPrice
-      : 0;
-
-    return ((sellingPrice - cost) / sellingPrice) * 100;
-  }, [
-    payload.table,
-    form.unit_price,
-    form.subcontractant_unit_price,
-    form.subcontract_unit_price,
-  ]);
+    onSave({...data,_lines:selectedLanguages.map((_,i)=>line(i))},selectedLanguages)
+  }
+  const close=payload.table==='opportunities'?submit:onClose
 
   const opportunityLanguageConfig =
     payload.table === 'opportunities'
@@ -3234,11 +3167,9 @@ function EditRecordModal({
       : null;
 
   function toggleLanguage(language: string) {
-    setSelectedLanguages((current) =>
-      current.includes(language)
-        ? current.filter((item) => item !== language)
-        : [...current, language]
-    );
+    if(payload.mode==='edit'){if(language!==selectedLanguages[0]){setSelectedLanguages([language]);setCosts([{}])}return}
+    setCosts(selectedLanguages.map((_,i)=>costs[i]||{}).concat({}))
+    setSelectedLanguages([...selectedLanguages,language])
   }
 
   function addCustomLanguage() {
@@ -3246,11 +3177,7 @@ function EditRecordModal({
 
     if (!value) return;
 
-    setSelectedLanguages((current) =>
-      current.includes(value)
-        ? current
-        : [...current, value]
-    );
+    toggleLanguage(value)
 
     setCustomLanguage('');
   }
@@ -3265,7 +3192,7 @@ function EditRecordModal({
         : `Modifier l’enregistrement #${payload.record.id}`;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#2F2F2F]/60 p-4 backdrop-blur-sm">
+    <div onClick={e=>{if(e.target===e.currentTarget)close()}} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
       <div className="max-h-[90vh] w-full max-w-5xl overflow-hidden rounded-[28px] bg-[#FFFDFB] shadow-2xl shadow-[#2F2F2F]/20">
         <div className="flex items-center justify-between border-b border-[#E8E3DF] px-6 py-4">
           <div>
@@ -3278,8 +3205,7 @@ function EditRecordModal({
             </h2>
           </div>
 
-          <button
-            onClick={onClose}
+          <button onClick={close}
             className="rounded-xl border border-[#E8E3DF] px-4 py-2 text-sm text-[#4E4E4E] hover:bg-[#F8F7F6]"
           >
             Fermer
@@ -3304,7 +3230,7 @@ function EditRecordModal({
             </div>
           ) : null}
 
-          {['opportunities', 'abstract_invoices', 'invoices'].includes(payload.table) && payload.mode === 'create' ? (
+          {['opportunities', 'abstract_invoices', 'invoices'].includes(payload.table) && (payload.mode === 'create'||payload.table==='opportunities') ? (
             <div className="mb-5">
               <label htmlFor="record-account" className="mb-2 block text-sm font-medium text-[#4E4E4E]">
                 {payload.table === 'opportunities' ? 'Compte' : 'Client (compte)'}
@@ -3312,7 +3238,7 @@ function EditRecordModal({
               <select
                 id="record-account"
                 value={form._account_id ?? ''}
-                onChange={(event) => setForm({ ...form, _account_id: event.target.value })}
+                onChange={event=>setForm({...form,_account_id:event.target.value,_ids:[]})}
                 className="w-full rounded-2xl border border-[#E8E3DF] bg-white px-4 py-3 text-sm outline-none focus:border-[#8B0E3F]"
               >
                 <option value="">Aucun compte</option>
@@ -3325,7 +3251,6 @@ function EditRecordModal({
           ) : null}
 
           {payload.table === 'opportunities' &&
-          payload.mode === 'create' &&
           opportunityLanguageConfig ? (
             <div className="mb-5 rounded-3xl border border-[#E8E3DF] bg-white p-5">
               <div className="flex flex-col gap-1">
@@ -3334,7 +3259,7 @@ function EditRecordModal({
                 </h3>
 
                 <p className="text-sm text-[#8A8582]">
-                  Sélectionne plusieurs paires : une opportunité distincte sera créée pour chaque langue.
+                  {payload.mode==='create'?'Clique à nouveau pour ajouter une ligne dans la même langue.':'Choisis une autre paire pour changer la langue.'}
                 </p>
               </div>
 
@@ -3353,9 +3278,7 @@ function EditRecordModal({
                         }`}
                       >
                         <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleLanguage(language)}
+                          type="button" value="+" onClick={()=>toggleLanguage(language)}
                         />
                         <span className="text-sm text-[#4E4E4E]">
                           {language}
@@ -3389,59 +3312,40 @@ function EditRecordModal({
                 </button>
               </div>
 
-              {selectedLanguages.length > 0 ? (
-                <div className="mt-4 flex flex-wrap gap-2">
-                  {selectedLanguages.map((language) => (
-                    <button
-                      key={language}
-                      type="button"
-                      onClick={() => toggleLanguage(language)}
-                      className="rounded-full bg-[#8B0E3F] px-3 py-1.5 text-xs font-medium text-white"
-                      title="Cliquer pour retirer"
-                    >
-                      {language} ×
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <div className="mt-3 text-xs text-amber-700">
-                  Sélectionne au moins une langue avant l’enregistrement.
-                </div>
-              )}
             </div>
           ) : null}
-
-          {payload.table === 'opportunities' && payload.mode === 'create' ? (
-            <div className="mb-5 rounded-3xl border border-[#E8E3DF] bg-white p-5">
-              <label htmlFor="record-supplier" className="mb-2 block text-sm font-medium text-[#4E4E4E]">
-                Prestataire
-              </label>
-              <select
-                id="record-supplier"
-                value={selectedSupplierId}
-                onChange={(event) => selectSupplier(event.target.value)}
-                className="w-full rounded-2xl border border-[#E8E3DF] bg-white px-4 py-3 text-sm outline-none focus:border-[#8B0E3F]"
-              >
-                <option value="">Aucun prestataire</option>
-                {compatibleSupplierOptions.map((supplier) => (
-                  <option key={supplier.id} value={supplier.id}>{supplier.label}</option>
-                ))}
+          {billing&&<div className="mb-5 space-y-3 rounded-xl border p-4 text-sm">
+            <div className="flex flex-wrap gap-4">
+              <input type="month" value={month} onChange={e=>setForm({...form,_month:e.target.value,_ids:[]})}/>
+              <select value={form.locale||'fr'} onChange={e=>setForm({...form,locale:e.target.value})}><option value="fr">FR</option><option value="en">EN</option></select>
+              <select value={form.vat??20} onChange={e=>setForm({...form,vat:Number(e.target.value)})}><option value="20">TVA France 20 %</option><option value="0">TVA intracommunautaire</option></select>
+              {form.vat===0&&(available.vat||'Numéro de TVA manquant')}
+              <input className="border p-2" placeholder="Nom du demandeur" value={form._requester||''} onChange={e=>setForm({...form,_requester:e.target.value})}/>
+            </div>
+            {available.message||(!available.lines.length?'Aucune ligne disponible':<label><input type="checkbox" checked={ids.length===available.lines.length} onChange={e=>setForm({...form,_ids:e.target.checked?available.lines.map((l:any)=>l.id):[]})}/> Tout sélectionner</label>)}
+            {available.lines.map((l:any)=><label className="block" key={l.id}><input type="checkbox" checked={ids.includes(l.id)} onChange={e=>setForm({...form,_ids:e.target.checked?[...ids,l.id]:ids.filter(id=>id!==l.id)})}/> #{l.id} · {l.name} · {l.languages} · {l.word_count} mots · {formatCurrency(Number(l.amount))}</label>)}
+            <strong>Total HT {formatCurrency(available.lines.reduce((s:number,l:any)=>s+(ids.includes(l.id)?Number(l.amount):0),0))}</strong>
+          </div>}
+          {supplierOptionsError}
+          {selectedLanguages.map((lang,i)=>{
+            const c=costs[i]||{}
+            return <div key={i} className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border p-3 text-sm">
+              <strong>{lang}</strong>
+              <select className="max-w-56 border p-2" value={c.subcontractant||''} onChange={e=>{
+                const s:any=supplierOptions.find(s=>s.label===e.target.value)
+                const rate=s?.pair_rates?.[pairKey(lang)]
+                changeCost(i,{subcontractant:s?.label,subcontractant_unit_price:rate??s?.word_rate??'',subcontractant_forfait:rate!=null?'':s?.flat_rate||''})
+              }}>
+                <option value="">Sans prestataire</option>
+                {c.subcontractant&&!supplierOptions.some(s=>s.label===c.subcontractant)&&<option>{c.subcontractant}</option>}
+                {supplierOptions.map((s:any)=><option key={s.id} value={s.label}>{s.label}{s.pair_rates?.[pairKey(lang)]!=null?' · '+s.pair_rates[pairKey(lang)]+' €/mot':''}</option>)}
               </select>
-              {supplierOptionsError ? <p className="mt-2 text-sm text-rose-700">{supplierOptionsError}</p> : null}
-              {selectedLanguages.length > 0 && compatibleSupplierOptions.length === 0 ? (
-                <p className="mt-2 text-sm text-amber-700">Aucun prestataire n’est relié à toutes les paires sélectionnées.</p>
-              ) : null}
-              {selectedSupplierId ? (
-                <div className="mt-3 grid gap-2 text-sm text-[#4E4E4E] sm:grid-cols-4">
-                  <span>Nom : {form.subcontractant || '—'}</span>
-                  <span>Mots : {form.stwc1 || 0}</span>
-                  <span>Forfait : {form.subcontractant_forfait || '—'}</span>
-                  <span>Total : {Number(form.subcontractant_total || 0).toFixed(2)} €</span>
-                </div>
-              ) : null}
+              {['subcontractant_unit_price','subcontractant_forfait'].map(k=><label key={k}>{k.endsWith('forfait')?'Forfait €':'€/mot'} <input className="w-24 rounded border p-2" type="number" step="any" min="0" value={c[k]??''} onChange={e=>changeCost(i,{[k]:e.target.value})}/></label>)}
+              Coût {formatCurrency(line(i).subcontractant_total)}
+              {payload.mode==='create'&&<button onClick={()=>{setCosts(selectedLanguages.flatMap((_,j)=>i===j?[]:[costs[j]||{}]));setSelectedLanguages(selectedLanguages.filter((_,j)=>i!==j))}}>Retirer</button>}
             </div>
-          ) : null}
-
+          })}
+          {['suppliers','subcontractors'].includes(payload.table)&&String(form.language_pairs||'').split(/[,;\n]/).filter(Boolean).map(pair=><label key={pair} className="block my-2">{pair} · €/mot <input type="number" step="0.0001" min="0" className="border p-2" value={form.pair_rates?.[pairKey(pair)]??''} onChange={e=>setForm({...form,pair_rates:{...form.pair_rates,[pairKey(pair)]:e.target.value||null}})}/></label>)}
           <div className="grid gap-4 md:grid-cols-2">
             {payload.columns
               .filter((column) => shouldShowColumnInModal(payload, column.column_name))
@@ -3449,6 +3353,7 @@ function EditRecordModal({
                 const name = column.column_name;
                 const readOnly = isReadOnlyColumn(name);
                 const value = form[name];
+                if(name==='stage')return <label key={name}>Étape<select className="block w-full rounded-xl border p-3" value={value||''} onChange={e=>setForm({...form,stage:e.target.value})}><option value="">Choisir</option>{Array.from(new Set([...OPPORTUNITY_STAGE_OPTIONS,value].filter(Boolean))).map(s=><option key={s}>{s}</option>)}</select></label>
 
                 if (name === 'assigned_to') {
                   return (
@@ -3515,6 +3420,7 @@ function EditRecordModal({
                       </label>
 
                       <textarea
+                        placeholder={name==='language_pairs'?'FR > EN, EN > FR':undefined}
                         value={
                           typeof value === 'object' && value !== null
                             ? JSON.stringify(value, null, 2)
@@ -3531,17 +3437,14 @@ function EditRecordModal({
                 return (
                   <div key={name}>
                     <label className="mb-2 block text-sm font-medium text-[#4E4E4E]">
-                      {getFieldLabel(name)}
-                      <span className="ml-2 text-xs font-normal text-[#8A8582]">
-                        {column.data_type}
-                      </span>
+                      {name==='purchase_order'?'Numéro de commande (PON)':getFieldLabel(name)} {/price|amount|rate|forfait|budget|revenue/.test(name)?' (€)':''}
                     </label>
 
                     <input
-                      type={inputTypeFromPgType(column.data_type)}
+                      type={name==='out_date'?'date':inputTypeFromPgType(column.data_type)}
                       min={payload.table === 'opportunities' && name === 'word_count' ? 0 : undefined}
-                      step={payload.table === 'opportunities' && name === 'word_count' ? 1 : undefined}
-                      value={normalizeInputValue(value)}
+                      step={name==='word_count'?1:'any'}
+                      value={name==='out_date'?String(value||'').slice(0,10):normalizeInputValue(value)}
                       disabled={readOnly}
                       onChange={(e) => setForm({ ...form, [name]: e.target.value })}
                       className="w-full rounded-2xl border border-[#E8E3DF] px-4 py-3 text-sm outline-none focus:border-[#8B0E3F] disabled:bg-[#F3EFEB] disabled:text-[#8A8582]"
@@ -3612,20 +3515,15 @@ function EditRecordModal({
               </div>
 
               <div className="mt-1 text-2xl font-semibold text-[#8B0E3F]">
-                {opportunityMargin === null
-                  ? '—'
-                  : `${opportunityMargin.toFixed(2)} %`}
-              </div>
-
-              <div className="mt-1 text-xs text-[#8A8582]">
-                ((prix unitaire - coût sous-traitant) / prix unitaire) × 100
+                {formatCurrency(amount)} par ligne
+                {selectedLanguages.map((l,i)=><div className="text-sm" key={i}>{l} · Marge {formatCurrency(amount-line(i).subcontractant_total)}</div>)}
               </div>
             </div>
           ) : null}
         </div>
 
         <div className="flex items-center gap-3 border-t border-[#E8E3DF] px-6 py-4">
-          {payload.mode === 'edit' ? (
+          {payload.mode === 'edit' && !payload.table.includes('invoices') ? (
             <button
               type="button"
               disabled={saving}
@@ -3646,14 +3544,7 @@ function EditRecordModal({
 
           <button
             disabled={saving}
-            onClick={() =>
-              onSave(
-                form,
-                payload.table === 'opportunities' && payload.mode === 'create'
-                  ? selectedLanguages
-                  : undefined
-              )
-            }
+            onClick={submit}
             className="rounded-2xl bg-[#8B0E3F] px-5 py-3 text-sm font-medium text-white hover:bg-[#A0124D] disabled:cursor-not-allowed disabled:opacity-60"
           >
             {saving ? 'Enregistrement...' : 'Enregistrer'}
@@ -3854,6 +3745,7 @@ function OpportunitiesQuickTable({
   function deliverOnDoubleClick(row: OpportunityRow) {
     if (clickTimer.current) clearTimeout(clickTimer.current);
     clickTimer.current = null;
+    if(canonicalOpportunityStage(row.etape)==='Facturé')return
     void quickUpdateStage(row, 'Livrée');
   }
 
@@ -3870,79 +3762,8 @@ function OpportunitiesQuickTable({
           <table className="min-w-full text-left text-sm">
             <thead className="bg-slate-50 text-slate-500">
               <tr>
-                <SortableHeader
-                  label="Langues"
-                  sortKey="langues"
-                  sortConfig={sortConfig}
-                  onSort={requestSort}
-                />
-
-                <SortableHeader
-                  label="ID"
-                  sortKey="id_opportunite"
-                  sortConfig={sortConfig}
-                  onSort={requestSort}
-                />
-
-
-                <SortableHeader
-                  label="Opportunité"
-                  sortKey="opportunite"
-                  sortConfig={sortConfig}
-                  onSort={requestSort}
-                />
-
-                <SortableHeader
-                  label="Compte"
-                  sortKey="compte"
-                  sortConfig={sortConfig}
-                  onSort={requestSort}
-                />
-
-                <SortableHeader
-                  label="Montant"
-                  sortKey="montant"
-                  sortConfig={sortConfig}
-                  onSort={requestSort}
-                />
-
-                <SortableHeader
-                  label="Livraison"
-                  sortKey="_delivery_date"
-                  sortConfig={sortConfig}
-                  onSort={requestSort}
-                />
-
-                <SortableHeader
-                  label="Création"
-                  sortKey="_created_at"
-                  sortConfig={sortConfig}
-                  onSort={requestSort}
-                />
-
-                <SortableHeader
-                  label="Étape"
-                  sortKey="etape"
-                  sortConfig={sortConfig}
-                  onSort={requestSort}
-                />
-
-                <SortableHeader
-                  label="Marge"
-                  sortKey="marge"
-                  sortConfig={sortConfig}
-                  onSort={requestSort}
-                />
-
-                <SortableHeader
-                  label="Prestation"
-                  sortKey="prestation"
-                  sortConfig={sortConfig}
-                  onSort={requestSort}
-                />
-              </tr>
-            </thead>
-
+                {['ID','Nom du document','Compte','Date de création','Date de livraison','Langue','Montant','Marge','Étape'].map((label,i)=><SortableHeader key={label} label={label} sortKey={['id_opportunite','opportunite','compte','_created_at','_delivery_date','langues','montant','marge','etape'][i]} sortConfig={sortConfig} onSort={requestSort}/> )}
+              </tr></thead>
             <tbody>
               {rows.length === 0 ? (
                 <tr>
@@ -3951,11 +3772,11 @@ function OpportunitiesQuickTable({
                   </td>
                 </tr>
               ) : (
-                sortedRows.map((row) => {
+                sortedRows.map((row,index) => {
                   const saving = savingRowId === row._id;
 
                   return (
-                    <tr
+                    <MonthRows key={row._id} rows={sortedRows} index={index}><tr
                       key={row._id}
                       onClick={() => openOnSingleClick(row)}
                       onDoubleClick={() => deliverOnDoubleClick(row)}
@@ -3964,35 +3785,8 @@ function OpportunitiesQuickTable({
                       className="cursor-pointer border-t border-black/5 transition-opacity hover:opacity-90"
                     >
 
-                      <td className="px-4 py-3 font-medium">
-                        {formatValue(row.langues)}
-                      </td>
-
-                      <td className="px-4 py-3 font-medium">
-                        #{row.id_opportunite}
-                      </td>
-
-
-                      <td className="px-4 py-3">
-                        {formatValue(row.opportunite)}
-                      </td>
-
-                      <td className="px-4 py-3">
-                        {formatValue(row.compte)}
-                      </td>
-
-                      <td className="px-4 py-3">
-                        {formatValue(row.montant)}
-                      </td>
-
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        {formatOpportunityDate(row._delivery_date)}
-                      </td>
-
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        {formatOpportunityDate(row._created_at)}
-                      </td>
-
+                      <td className="p-3 whitespace-nowrap">#{row.id_opportunite} <button title="Copier l’objet du mail" onDoubleClick={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();navigator.clipboard.writeText('#'+row.id_opportunite+' – '+row.compte+' – '+row.opportunite).catch(()=>alert('Copie impossible'))}}>⧉</button></td>
+                      {[row.opportunite,row.compte,formatOpportunityDate(row._created_at),formatOpportunityDate(row._delivery_date),row.langues,row.montant,row.marge==null?'-':Number(row.marge).toFixed(1)+' %'].map((v,i)=><td key={i} className="p-3">{formatValue(v)}</td>)}
                       <td className="px-4 py-3">
                         <select
                           value={canonicalOpportunityStage(row.etape)}
@@ -4013,18 +3807,7 @@ function OpportunitiesQuickTable({
                         </select>
                       </td>
 
-                      <td className="px-4 py-3 font-semibold">
-                        {row.marge === null ||
-                        row.marge === undefined ||
-                        row.marge === ''
-                          ? '—'
-                          : `${Number(row.marge).toFixed(1)} %`}
-                      </td>
-
-                      <td className="px-4 py-3">
-                        {formatValue(row.prestation)}
-                      </td>
-                    </tr>
+                    </tr></MonthRows>
                   );
                 })
               )}
@@ -4038,6 +3821,15 @@ function OpportunitiesQuickTable({
 
 export default function App() {
   const [auth, setAuth] = useState<AuthResponse | null>(null);
+  const [search,setSearch]=useState('')
+  const [hits,setHits]=useState<any[]>([])
+  useEffect(()=>{
+    setHits([])
+    if(!search.trim()||!auth)return
+    const c=new AbortController()
+    const timer=setTimeout(()=>fetch(API_URL+'/entities?q='+encodeURIComponent(search),{headers:{Authorization:'Bearer '+auth.token},signal:c.signal}).then(r=>r.json()).then(data=>setHits(Object.values(data).flat().filter((r:any)=>r?._id))).catch(()=>{}),250)
+    return ()=>{clearTimeout(timer);c.abort()}
+  },[search,auth])
   const [activeTab, setActiveTab] = useState<Tab>('COMPTES');
   const [payload, setPayload] = useState<EntityPayload & { summaryCards?: DashboardStats }>({});
   const [loading, setLoading] = useState(false);
@@ -4071,14 +3863,13 @@ export default function App() {
     );
   }, [payload.opportunities]);
 
-  async function openRecord(row: EntityRow) {
+  async function openRecord(row: EntityRow,edit=false) {
     if (!auth?.token) return;
 
     const entity = row._entity;
     const id = row._id;
 
-    if ((entity === 'suppliers' || entity === 'subcontractors') && id) {
-      setSupplierServicesTarget(row);
+    if(!edit && (entity==='suppliers'||entity==='subcontractors') && id){setSupplierServicesTarget(row)
       return;
     }
 
@@ -4180,10 +3971,8 @@ export default function App() {
         }
 
         const createdRecords: Record<string, any>[] = [];
-
-        for (const language of languages) {
-          const record: Record<string, any> = {
-            ...values,
+        for (const [index,language] of languages.entries()) {
+          const record:any={...values,...values._lines[index],_lines:undefined,
           };
 
           if (languageConfig.type === 'single') {
@@ -4195,37 +3984,14 @@ export default function App() {
             record[languageConfig.targetColumn] = pair.target || null;
           }
 
-          const created = await api<
-            Partial<RecordModalPayload> & {
-              record: Record<string, any>;
-            }
-          >(
-            '/records/opportunities',
-            {
-              method: 'POST',
-              body: JSON.stringify(record),
-            },
-            auth.token,
-            setAuth
-          );
-
-          if (created.record) {
-            createdRecords.push(created.record);
-          }
+          createdRecords.push(record)
         }
+        await api('/records/opportunities/batch',{method:'POST',body:JSON.stringify({rows:createdRecords})},auth.token,setAuth)
+
 
         await refreshData();
 
-        if (createdRecords.length === 1) {
-          setModalPayload({
-            mode: 'edit',
-            table: 'opportunities',
-            columns: modalPayload.columns,
-            record: createdRecords[0],
-          });
-        } else {
-          setModalPayload(null);
-        }
+        setModalPayload(null);
 
         return;
       }
@@ -4245,12 +4011,7 @@ export default function App() {
           setAuth
         );
 
-        setModalPayload({
-          mode: 'edit',
-          table: created.table || modalPayload.table,
-          columns: created.columns || modalPayload.columns,
-          record: created.record,
-        });
+        setModalPayload(null);
 
         await refreshData();
         return;
@@ -4270,12 +4031,7 @@ export default function App() {
         setAuth
       );
 
-      setModalPayload({
-        mode: 'edit',
-        table: updated.table || modalPayload.table,
-        columns: updated.columns || modalPayload.columns,
-        record: updated.record,
-      });
+      setModalPayload(null);
 
       await refreshData();
     } catch (err) {
@@ -4559,7 +4315,11 @@ export default function App() {
 
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-2 rounded-2xl border border-[#E8E3DF] bg-[#F8F7F6] px-4 py-3 text-[#6B6764]">
-                <Search className="size-4" /> Recherche globale
+                <Search className="size-4"/><input placeholder="Recherche globale" value={search} onChange={e=>setSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Escape')setSearch('')}}/>
+                {search&&<div className="absolute z-30 mt-12 self-start max-h-80 max-w-md overflow-auto rounded-xl bg-white shadow-xl">
+                  <button className="p-2" onClick={()=>setSearch('')}>Fermer · {hits.length} résultats</button>
+                  {hits.map(r=><button key={r._entity+r._id} className="block border-t p-3 text-left" onClick={()=>{setSearch('');void openRecord(r)}}>{r._entity} #{r._id} · {Object.values(getDisplayRow(r)).filter(Boolean).join(' · ')}</button>)}
+                </div>}
               </div>
 
               <button
@@ -4646,6 +4406,7 @@ export default function App() {
 
       {supplierServicesTarget ? (
         <SupplierMonthlyServicesModal
+          edit={()=>{void openRecord(supplierServicesTarget,true);setSupplierServicesTarget(null)}}
           supplier={supplierServicesTarget}
           token={auth.token}
           onTokenRefresh={setAuth}

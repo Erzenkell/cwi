@@ -21,6 +21,7 @@ export function getChangedFields(beforeData = {}, afterData = {}) {
 }
 
 export async function createAuditLog({
+  execute = query,
   req,
   action,
   entity,
@@ -33,7 +34,7 @@ export async function createAuditLog({
       ? getChangedFields(beforeData || {}, afterData || {})
       : null;
 
-  await query(
+  await execute(
     `
     INSERT INTO crm_audit_logs (
       user_id,

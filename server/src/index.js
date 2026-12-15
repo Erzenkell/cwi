@@ -57,6 +57,16 @@ app.use('/api/app-users', appUsersRoutes);
 app.use('/api/audit-logs', auditRoutes);
 app.use('/api/invoice-documents', invoiceDocumentsRoutes);
 
+await query(`
+  ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS pair_rates jsonb,
+    ADD COLUMN IF NOT EXISTS language_pairs text, ADD COLUMN IF NOT EXISTS word_rate numeric,
+    ADD COLUMN IF NOT EXISTS flat_rate numeric;
+  ALTER TABLE opportunities ADD COLUMN IF NOT EXISTS subcontractant_total_paid boolean DEFAULT false,
+    ADD COLUMN IF NOT EXISTS subcontractant2_total_paid boolean DEFAULT false,
+    ADD COLUMN IF NOT EXISTS reader_total_paid boolean DEFAULT false;
+  ALTER TABLE abstract_invoices ADD COLUMN IF NOT EXISTS crm_lines jsonb,
+    ADD COLUMN IF NOT EXISTS crm_vat_number text;
+`);
 app.listen(PORT, '::', () => {
   console.log(`CRM API running on port ${PORT}`);
 });

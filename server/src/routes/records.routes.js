@@ -428,6 +428,23 @@ async function createPrimaryContactForAccount(
   return contact.id;
 }
 
+async function billable(db,account,month){
+  if(!/^\d{4}-(0[1-9]|1[012])$/.test(month))throw Error('Mois invalide')
+  return (await db.query(`SELECT o.id,o.name,o.languages,o.word_count,o.amount,o.task_type,o.out_date,o.created_at,o.currency
+    FROM opportunities o WHERE EXISTS(SELECT FROM account_opportunities a WHERE a.account_id=$1 AND a.opportunity_id=o.id AND a.deleted_at IS NULL)
+    AND o.created_at >= $2::date AND o.created_at < $2::date + interval '1 month'
+    AND o.deleted_at IS NULL AND lower(coalesce(o.stage,'')) NOT IN ('facturé','facturée','facture','facturee')
+    AND NOT EXISTS(SELECT FROM invoice_opportunities i WHERE i.opportunity_id=o.id AND i.deleted_at IS NULL)
+    ORDER BY o.id`,[account,month+'-01'])).rows
+}
+router.get('/options/billable',async(req,res)=>{
+  try{
+    const {account,month}=req.query
+    const lines=await billable(pool,account,month)
+    const vat=(await query('SELECT vat_number FROM accounts WHERE id=$1',[account])).rows[0]?.vat_number
+    res.json({lines,vat})
+  }catch(e){res.status(400).json({message:e.message})}
+})
 router.get('/options/accounts', async (_req, res) => {
   try {
     const columns = await getColumns('accounts');
@@ -475,6 +492,7 @@ router.get('/options/suppliers', async (_req, res) => {
           id::text
         ) AS label,
         ${optional('language_pairs', "''::text")} AS language_pairs,
+        pair_rates,
         ${optional('word_rate', 'NULL::numeric')} AS word_rate,
         ${optional('flat_rate', 'NULL::numeric')} AS flat_rate
       FROM ${tableName}
@@ -653,6 +671,7 @@ router.get('/supplier-services/:entity/:id', async (req, res) => {
     const servicesResult = await query(
       `SELECT
          o.id,
+         (to_jsonb(o)->>(assignment.amount_column||'_paid'))::boolean AS is_paid,
          ${serviceName} AS prestation,
          o.${dateColumn} AS service_date,
          ${language} AS langue,
@@ -705,6 +724,9 @@ router.get('/:entity/:id', async (req, res) => {
     );
 
     const record = result.rows[0];
+    if(record&&tableName==='opportunities'){
+      record._account_id=(await query('SELECT account_id FROM account_opportunities WHERE opportunity_id=$1 AND deleted_at IS NULL ORDER BY id LIMIT 1',[record.id])).rows[0]?.account_id||''
+    }
 
     if (!record) {
       return res.status(404).json({ message: 'Enregistrement introuvable' });
@@ -747,6 +769,11 @@ router.patch('/:entity/:id', async (req, res) => {
       'confirmation_token',
     ]);
 
+    if(tableName==='abstract_invoices')for(const k of ['amount','vat','crm_lines','invoice_id','type','invoice_number','invoice_year','account_id','locale','crm_vat_number'])forbiddenColumns.add(k)
+    if(tableName==='opportunities'&&('word_count' in req.body||'unit_price' in req.body)){
+      const old=(await query('SELECT word_count,unit_price FROM opportunities WHERE id=$1',[req.params.id])).rows[0]
+      req.body.amount=Math.round(Number(req.body.word_count??old?.word_count)*Number(req.body.unit_price??old?.unit_price)*100+1e-8)/100
+    }
     const updates = Object.entries(req.body)
       .filter(([key]) => columnNames.includes(key))
       .filter(([key]) => !forbiddenColumns.has(key));
@@ -768,6 +795,7 @@ router.patch('/:entity/:id', async (req, res) => {
       SET ${setSql}
       ${hasUpdatedAt ? ', updated_at = NOW()' : ''}
       WHERE id = $${values.length + 1}
+      ${tableName==='opportunities'&&/^livr[eé]e?$/i.test(req.body.stage)? "AND lower(coalesce(stage,'')) NOT IN ('facturé','facturée','facture','facturee')":''}
       RETURNING *
     `;
 
@@ -787,7 +815,23 @@ router.patch('/:entity/:id', async (req, res) => {
       return res.status(404).json({ message: 'Enregistrement introuvable' });
     }
 
-    const result = await query(sql, [...values, req.params.id]);
+    const changeAccount=tableName==='opportunities'&&Object.hasOwn(req.body,'_account_id')
+    const db=changeAccount?await pool.connect():{query}
+    let result
+    try{
+      if(changeAccount)await db.query('BEGIN')
+      result=await db.query(sql,[...values,req.params.id])
+      if(changeAccount&&result.rowCount){
+        await db.query("UPDATE account_opportunities SET deleted_at=now() WHERE opportunity_id=$1 AND deleted_at IS NULL",[req.params.id])
+        if(req.body._account_id){
+          const link=await db.query('INSERT INTO account_opportunities(account_id,opportunity_id) SELECT id,$2 FROM accounts WHERE id=$1 AND deleted_at IS NULL',[req.body._account_id,req.params.id])
+          if(!link.rowCount)throw Error('Compte introuvable')
+        }
+      }
+      if(changeAccount)await db.query('COMMIT')
+    }catch(e){if(changeAccount)await db.query('ROLLBACK');throw e}
+    finally{if(changeAccount)db.release()}
+    if(!result.rowCount)return res.status(409).json({message:'Une ligne facturée ne peut pas être livrée à nouveau.'})
 
     await createAuditLog({
       req,
@@ -809,6 +853,7 @@ router.patch('/:entity/:id', async (req, res) => {
 });
 
 router.delete('/:entity/:id', async (req, res) => {
+  if(['abstract_invoices','invoices'].includes(req.params.entity))return res.status(405).json({message:'Suppression des factures interdite'})
   try {
     const tableName = resolveTable(req.params.entity);
 
@@ -864,6 +909,45 @@ router.delete('/:entity/:id', async (req, res) => {
     res.status(500).json({ message: 'Erreur suppression enregistrement' });
   }
 });
+
+router.post('/opportunities/batch',async(req,res)=>{
+  let db
+  try{
+    const rows=req.body.rows
+    if(!Array.isArray(rows)||!rows.length)throw Error('Aucune ligne')
+    const columns=(await getColumns('opportunities')).map(c=>c.column_name)
+    const allowed=['user_id','assigned_to','name','stage','word_count','unit_price','languages','out_date','task_type','subcontractant','subcontractant_unit_price','subcontractant_forfait']
+    const defaults=await applyCreateDefaults('opportunities',{},columns,req)
+    db=await pool.connect()
+    await db.query('BEGIN')
+    const ids=[]
+    for(const row of rows){
+      const data={...defaults}
+      for(const key of allowed)if(columns.includes(key)&&!isEmptyCreateValue(row[key]))data[key]=row[key]
+      const words=Number(data.word_count||0)
+      const rate=Number(data.unit_price||0)
+      const cost=Number(data.subcontractant_unit_price||0)
+      const flat=Number(data.subcontractant_forfait||0)
+      if(!data.name?.trim()||!data.languages?.trim()||!Number.isSafeInteger(words)||![words,rate,cost,flat].every(n=>Number.isFinite(n)&&n>=0))throw Error('Vérifier le document, les langues et les prix')
+      data.amount=Math.round(words*rate*100+1e-8)/100
+      data.stwc1=words
+      data.subcontractant_total=Math.round((flat||words*cost)*100+1e-8)/100
+      const keys=Object.keys(data)
+      const {rows:[created]}=await db.query(`INSERT INTO opportunities (${keys.join(',')}) VALUES (${keys.map((_,i)=>'$'+(i+1)).join(',')}) RETURNING *`,Object.values(data))
+      if(row._account_id){
+        const link=await db.query('INSERT INTO account_opportunities(account_id,opportunity_id) SELECT id,$2 FROM accounts WHERE id=$1 AND deleted_at IS NULL',[row._account_id,created.id])
+        if(!link.rowCount)throw Error('Compte introuvable')
+      }
+      await createAuditLog({execute:db.query.bind(db),req,entity:'opportunities',entityId:created.id,action:'create',afterData:created})
+      ids.push(created.id)
+    }
+    await db.query('COMMIT')
+    res.status(201).json({ids})
+  }catch(e){
+    if(db)await db.query('ROLLBACK')
+    res.status(400).json({message:e.message})
+  }finally{db?.release()}
+})
 
 router.post('/:entity', async (req, res) => {
   let transactionClient;
@@ -958,6 +1042,7 @@ router.post('/:entity', async (req, res) => {
         return res.status(400).json({ message: 'Le nombre de mots doit etre un entier positif ou nul.' });
       }
       rawPayload.word_count = wordCount;
+      if(rawPayload.unit_price!=null)rawPayload.amount=Math.round(wordCount*Number(rawPayload.unit_price)*100+1e-8)/100
     }
 
     const payload = await applyCreateDefaults(
@@ -1009,6 +1094,28 @@ router.post('/:entity', async (req, res) => {
       }
     }
 
+    if(tableName==='abstract_invoices'){
+      const db=transactionClient
+      if(req.body._credit){
+        const src=(await db.query('SELECT * FROM abstract_invoices WHERE id=$1',[req.body._credit])).rows[0]
+        if(!src||!(src.amount>0)||(await db.query("SELECT FROM abstract_invoices WHERE invoice_id=$1 AND type='CreditNote'",[src.id])).rowCount)throw Error('Avoir impossible ou déjà créé')
+        Object.assign(payload,{type:'CreditNote',invoice_id:src.id,account_id:src.account_id,account_name:src.account_name,
+          amount:-src.amount,vat:src.vat,currency:src.currency,locale:src.locale,crm_vat_number:src.crm_vat_number,
+          purchase_order:src.purchase_order,crm_lines:JSON.stringify((src.crm_lines||[{document_name:src.account_name,price_ht:src.amount}]).map(l=>({...l,document_name:'Avoir '+src.invoice_year+'-'+src.invoice_number+' · '+l.document_name,price_ht:-l.price_ht})))})
+      }else{
+        const ids=new Set((req.body._ids||[]).map(Number))
+        const rows=(await billable(db,req.body._account_id,req.body._month)).filter(o=>ids.has(o.id))
+        if(!rows.length||rows.length!==ids.size)throw Error('Sélection vide ou déjà facturée')
+        const vat=Number(req.body.vat??20)
+        const vatId=(await db.query('SELECT vat_number FROM accounts WHERE id=$1',[req.body._account_id])).rows[0]?.vat_number
+        if(![0,20].includes(vat)||(!vat&&!vatId?.trim()))throw Error('Vérifier le numéro de TVA du compte')
+        if(rows.some(o=>o.currency&&o.currency!=='EUR'))throw Error('Devise incompatible')
+        const lines=rows.map(o=>({id:o.id,document_name:o.name,service_date:o.out_date||o.created_at,language_pair:o.languages,
+          requester_name:req.body._requester||'',purchase_order:payload.purchase_order||'',word_count:o.word_count,prestation:o.task_type||'Traduction',price_ht:Number(o.amount)}))
+        Object.assign(payload,{crm_lines:JSON.stringify(lines),crm_vat_number:vat?null:vatId,locale:req.body.locale==='en'?'en':'fr',vat,
+          amount:rows.reduce((s,o)=>s+Math.round(Number(o.amount)*100),0)/100})
+      }
+    }
     if (['abstract_invoices', 'invoices'].includes(tableName) &&
         !isEmptyCreateValue(req.body?._account_id)) {
       const accountColumns = await getColumns('accounts');
@@ -1072,6 +1179,12 @@ router.post('/:entity', async (req, res) => {
       values
     );
 
+    if(tableName==='abstract_invoices'&&!req.body._credit){
+      for(const l of result.rows[0].crm_lines){
+        await transactionClient.query('INSERT INTO invoice_opportunities(invoice_id,opportunity_id,"from",words_count,order_number) VALUES ($1,$2,$3,$4,$5)',[result.rows[0].id,l.id,l.requester_name,l.word_count,l.purchase_order])
+        await transactionClient.query("UPDATE opportunities SET stage='Facturé',updated_at=now() WHERE id=$1",[l.id])
+      }
+    }
     if (opportunityRelation) {
       opportunityRelation.opportunity_id = result.rows[0].id;
       const relationEntries = Object.entries(opportunityRelation)
@@ -1082,9 +1195,8 @@ router.post('/:entity', async (req, res) => {
       `, relationEntries.map(([, value]) => value));
     }
 
-    if (transactionClient) await transactionClient.query('COMMIT');
-
     await createAuditLog({
+      execute:transactionClient?.query.bind(transactionClient),
       req,
       action: 'create',
       entity: tableName,
@@ -1093,6 +1205,7 @@ router.post('/:entity', async (req, res) => {
       afterData: result.rows[0],
     });
 
+    if(transactionClient)await transactionClient.query('COMMIT')
     let primaryContactId = null;
 
     if (

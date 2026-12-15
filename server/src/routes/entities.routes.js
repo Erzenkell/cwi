@@ -33,13 +33,21 @@ function entityMeta(alias, columns, entityName) {
   `;
 }
 
-async function accountsView() {
+function searchRows(term,sql){
+  if(!term)return query(sql)
+  return query(`SELECT * FROM (${sql.replace(/LIMIT 50\s*$/i,'')}) r
+    WHERE EXISTS (SELECT FROM jsonb_each_text(to_jsonb(r)) f
+      WHERE (left(f.key,1)<>'_' OR f.key IN ('_contacts','_id')) AND strpos(lower(f.value),lower($1))>0)
+    LIMIT 50`,[term])
+}
+async function accountsView(term) {
+
   const missing = await emptyIfMissing('accounts');
   if (missing) return missing;
 
   const a = await getColumns('accounts');
 
-  return query(`
+  return searchRows(term,`
     SELECT
       ${entityMeta('a', a, 'accounts')},
       ${textExpr(
@@ -70,8 +78,8 @@ async function accountsView() {
         'a',
         a,
         ['location', 'city', 'address', 'billing_address']
-      )} AS localisation
-
+      )} AS localisation,
+      ARRAY(SELECT concat_ws(' ',c.first_name,c.last_name) FROM account_contacts ac JOIN contacts c ON c.id=ac.contact_id WHERE ac.account_id=a.id AND ac.deleted_at IS NULL AND c.deleted_at IS NULL ORDER BY c.last_name) AS _contacts
     FROM accounts a
 
     ${whereNotDeleted('a', a)}
@@ -82,7 +90,7 @@ async function accountsView() {
   `);
 }
 
-async function contactsView() {
+async function contactsView(term) {
   const missing = await emptyIfMissing('contacts');
   if (missing) return missing;
 
@@ -109,7 +117,7 @@ async function contactsView() {
     `
     : '';
 
-  return query(`
+  return searchRows(term,`
     SELECT
       ${entityMeta('c', c, 'contacts')},
       ${concatNameExpr('c', c)} AS nom,
@@ -126,7 +134,7 @@ async function contactsView() {
   `);
 }
 
-async function opportunitiesView() {
+async function opportunitiesView(term) {
   const tableExists = await hasTable('opportunities');
 
   if (!tableExists) {
@@ -204,27 +212,7 @@ async function opportunitiesView() {
     'subcontract_unit_price',
   ]);
 
-  const marginExpr =
-    sellingPriceColumn && subcontractPriceColumn
-      ? `
-        CASE
-          WHEN COALESCE(o.${sellingPriceColumn}::numeric, 0) = 0
-            THEN NULL
-
-          ELSE ROUND(
-            (
-              (
-                o.${sellingPriceColumn}::numeric
-                - COALESCE(o.${subcontractPriceColumn}, 0)::numeric
-              )
-              / NULLIF(o.${sellingPriceColumn}::numeric, 0)
-              * 100
-            ),
-            2
-          )
-        END
-      `
-      : `NULL`;
+  const marginExpr = "ROUND(100*(o.amount::numeric-COALESCE(o.subcontractant_total::numeric,0))/NULLIF(o.amount::numeric,0),2)";
 
   const accountExpr = canJoinAccount
     ? textExpr('a', a, [
@@ -326,10 +314,10 @@ async function opportunitiesView() {
     LIMIT 50
   `;
 
-  return query(sql);
+  return searchRows(term,sql);
 }
 
-async function suppliersView() {
+async function suppliersView(term) {
   const tableName = (await hasTable('suppliers'))
     ? 'suppliers'
     : (await hasTable('subcontractors'))
@@ -340,7 +328,7 @@ async function suppliersView() {
 
   const s = await getColumns(tableName);
 
-  return query(`
+  return searchRows(term,`
     SELECT
       ${entityMeta('s', s, tableName)},
       ${concatNameExpr('s', s)} AS nom,
@@ -356,7 +344,7 @@ async function suppliersView() {
   `);
 }
 
-async function leadsView() {
+async function leadsView(term) {
   const tableExists = await hasTable('leads');
   if (!tableExists) return { rows: [] };
 
@@ -380,7 +368,7 @@ async function leadsView() {
   const emailExpr = hasColumn(l, 'email') ? "COALESCE(NULLIF(l.email::text, ''), '—')" : "'—'";
   const phoneExpr = hasColumn(l, 'phone') ? "COALESCE(NULLIF(l.phone::text, ''), '—')" : "'—'";
 
-  const result = await query(`
+  const result = await searchRows(term,`
     SELECT
       l.id AS _id,
       'leads' AS _entity,
@@ -404,7 +392,7 @@ async function leadsView() {
   return result;
 }
 
-async function invoicesView() {
+async function invoicesView(term) {
   const tableName = (await hasTable('abstract_invoices'))
     ? 'abstract_invoices'
     : (await hasTable('invoices'))
@@ -445,7 +433,7 @@ async function invoicesView() {
       ? textExpr('a', a, ['name', 'company', 'account_name'])
       : `'—'`;
 
-  return query(`
+  return searchRows(term,`
     SELECT
       ${entityMeta('ai', ai, tableName)},
       ${statusColumn ? `'${statusColumn}'` : 'NULL'} AS _status_column,
@@ -453,6 +441,7 @@ async function invoicesView() {
       ${paymentDateColumn ? `'${paymentDateColumn}'` : 'NULL'} AS _date_paiement_column,
       ${paidColumn ? `'${paidColumn}'` : 'NULL'} AS _paid_column,
 
+      ai.created_at AS _created_at,ai.crm_lines AS _lines,ai.locale AS _locale,ai.vat AS _vat,ai.type AS _type,
       ${referenceExpr} AS reference,
       ${clientExpr} AS client,
       ${moneyExpr('ai', ai, ['amount', 'total_ttc', 'total', 'total_amount'])} AS montant,
@@ -471,6 +460,7 @@ async function invoicesView() {
 router.get('/', async (req, res) => {
   try {
     const allowedTabs = await getAllowedTabs(req.user);
+    const term=String(req.query.q||'').trim().slice(0,120)
 
     const payload = {
       accounts: [],
@@ -484,27 +474,27 @@ router.get('/', async (req, res) => {
     const tasks = [];
 
     if (allowedTabs.includes('COMPTES')) {
-      tasks.push(accountsView().then((r) => { payload.accounts = r.rows; }));
+      tasks.push(accountsView(term).then((r) => { payload.accounts = r.rows; }));
     }
 
     if (allowedTabs.includes('CONTACTS')) {
-      tasks.push(contactsView().then((r) => { payload.contacts = r.rows; }));
+      tasks.push(contactsView(term).then((r) => { payload.contacts = r.rows; }));
     }
 
     if (allowedTabs.includes('OPPORTUNITÉS')) {
-      tasks.push(opportunitiesView().then((r) => { payload.opportunities = r.rows; }));
+      tasks.push(opportunitiesView(term).then((r) => { payload.opportunities = r.rows; }));
     }
 
     if (allowedTabs.includes('SOUS-TRAITANT')) {
-      tasks.push(suppliersView().then((r) => { payload.subcontractors = r.rows; }));
+      tasks.push(suppliersView(term).then((r) => { payload.subcontractors = r.rows; }));
     }
 
     if (allowedTabs.includes('PISTES')) {
-      tasks.push(leadsView().then((r) => { payload.leads = r.rows; }));
+      tasks.push(leadsView(term).then((r) => { payload.leads = r.rows; }));
     }
 
     if (allowedTabs.includes('FACTURES')) {
-      tasks.push(invoicesView().then((r) => { payload.invoices = r.rows; }));
+      tasks.push(invoicesView(term).then((r) => { payload.invoices = r.rows; }));
     }
 
     await Promise.all(tasks);

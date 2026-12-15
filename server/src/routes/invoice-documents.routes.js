@@ -44,6 +44,8 @@ router.post('/:id/generate-pdf', async (req, res) => {
     }
 
     const data = req.body || {};
+    const en=invoice.locale==='en'
+    const credit=invoice.type==='CreditNote'
 
     const invoiceNumber =
       data.invoice_number ||
@@ -117,7 +119,8 @@ router.post('/:id/generate-pdf', async (req, res) => {
       .fillColor(blueGray)
       .font('Helvetica-Bold')
       .fontSize(10)
-      .text(`Facture n° ${invoiceNumber}`, 42, 170);
+      .text((credit?(en?'Credit note ':'Avoir n° '):(en?'Invoice ':'Facture n° '))+invoiceNumber,42,170);
+    if(invoice.crm_vat_number)doc.fontSize(9).text((en?'Reverse charge · VAT ID ':'Autoliquidation · TVA intracommunautaire ')+invoice.crm_vat_number,42,213);
 
     doc
       .font('Helvetica')
@@ -126,8 +129,7 @@ router.post('/:id/generate-pdf', async (req, res) => {
 
     doc
       .moveDown()
-      .text(
-        'Nous vous faisons parvenir votre facture pour la/les prestation(s) mentionnée(s) ci-dessous :',
+      .text(en?'Please find the details of the services below.':'Détail des prestations ci-dessous.',
         42,
         225,
         { width: 520 }
@@ -145,7 +147,7 @@ router.post('/:id/generate-pdf', async (req, res) => {
       { label: 'Paire de langues', x: 449, w: 70 },
       { label: 'Prix HT (€)', x: 519, w: 50 },
     ];
-
+    if(en)columns.forEach((column,i)=>column.label=['Service date','PO number','Service','Document','Requested by','Languages','Net (€)'][i]);
     doc
       .strokeColor('#6F91B8')
       .lineWidth(1)
@@ -182,7 +184,10 @@ router.post('/:id/generate-pdf', async (req, res) => {
         euro(line.price_ht),
       ];
 
-      values.forEach((value, index) => {
+      doc.font('Helvetica-Bold').fontSize(8)
+      const height=Math.max(rowHeight,...values.map((v,i)=>doc.heightOfString(v,{width:columns[i].w})+10))
+      if(y+height>735){doc.addPage();y=52}
+      values.forEach((value,index)=>{
         const col = columns[index];
 
         doc
@@ -195,7 +200,7 @@ router.post('/:id/generate-pdf', async (req, res) => {
           });
       });
 
-      y += rowHeight;
+      y += height;
     });
 
     doc
@@ -204,6 +209,7 @@ router.post('/:id/generate-pdf', async (req, res) => {
       .lineTo(570, y - 8)
       .stroke();
 
+    if(y>395){doc.addPage();y=52}
     const totalsX = 365;
     const labelW = 135;
     const amountW = 70;
@@ -224,15 +230,16 @@ router.post('/:id/generate-pdf', async (req, res) => {
         });
     }
 
-    totalLine('Total (€ HT)', euro(totalHt), y + 4);
-    totalLine(`TVA (${vatRate.toFixed(1)}%)`, euro(vatAmount), y + 24);
-    totalLine('Total (€ TTC)', euro(totalTtc), y + 44);
+    totalLine(en?'Net (€)':'Total (€ HT)',euro(totalHt),y+4);
+    totalLine((en?'VAT':'TVA')+' ('+vatRate.toFixed(1)+'%)',euro(vatAmount),y+24);
+    totalLine(en?'Total (€)':'Total (€ TTC)',euro(totalTtc),y+44);
 
     doc
       .fillColor(blueGray)
       .font('Helvetica')
       .fontSize(8.5)
       .text(
+        credit?'':en?'Payment by bank transfer within 30 days. A flat recovery fee of EUR 40 applies to late payments.':
         "Une indemnité forfaitaire de 40 € pour frais de recouvrement sera appliquée en cas de retard de paiement, conformément aux articles L.441-3 et L.441-6 du code de commerce. Merci de régler la facture dans un délai de 30 jours et de privilégier les virements bancaires",
         42,
         y + 82,
@@ -241,26 +248,26 @@ router.post('/:id/generate-pdf', async (req, res) => {
 
     doc
       .font('Helvetica-Bold')
-      .text('Nos coordonnées bancaires :', 42, y + 122, { underline: true });
+      .text(en?'Bank details':'Nos coordonnées bancaires :', 42, y + 122, { underline: true });
 
     doc
       .font('Helvetica-Bold')
-      .text('Domiciliation :', 42, y + 145)
+      .text(en?'Bank':'Domiciliation :', 42, y + 145)
       .font('Helvetica')
       .text('Société Générale - Paris Villiers – France', 120, y + 145);
 
     doc
       .font('Helvetica-Bold')
-      .text('Titulaire', 42, y + 160)
+      .text(en?'Holder':'Titulaire', 42, y + 160)
       .font('Helvetica')
       .text('WordsInvest', 120, y + 160);
 
     doc
       .font('Helvetica-Bold')
-      .text('Banque', 42, y + 182)
-      .text('Guichet', 125, y + 182)
-      .text('N° de Compte', 230, y + 182)
-      .text('Clé RIB', 450, y + 182);
+      .text(en?'Bank code':'Banque', 42, y + 182)
+      .text(en?'Branch':'Guichet', 125, y + 182)
+      .text(en?'Account number':'N° de Compte', 230, y + 182)
+      .text(en?'Key':'Clé RIB', 450, y + 182);
 
     doc
       .font('Helvetica')
@@ -281,7 +288,7 @@ router.post('/:id/generate-pdf', async (req, res) => {
 
     doc
       .fontSize(9)
-      .text('Bien cordialement,', 42, y + 265)
+      .text(en?'Kind regards,':'Bien cordialement,', 42, y + 265)
       .moveDown()
       .font('Helvetica-Bold')
       .text('Guillaume THUILLEZ')

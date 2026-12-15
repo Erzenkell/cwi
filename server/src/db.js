@@ -4,6 +4,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const { Pool } = pg;
+// Une date civile ne doit pas reculer lors de la sérialisation UTC.
+pg.types.setTypeParser(1082, value => value);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

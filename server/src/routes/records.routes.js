@@ -753,8 +753,17 @@ router.get('/:entity/:id', async (req, res) => {
   }
 });
 
+function clientAmount({ word_count, unit_price, forfait }) {
+  const fixed = Number(forfait || 0);
+  const byWord = Number(word_count || 0) * Number(unit_price || 0);
+  return Math.round((fixed > 0 ? fixed : byWord) * 100 + 1e-8) / 100;
+}
+
 function validateOpportunityName(req, res, next) {
   if (req.params.entity !== 'opportunities') return next();
+  if (['unit_price', 'forfait'].some(key => key in req.body && !(Number(req.body[key]) >= 0 && Number.isFinite(Number(req.body[key]))))) {
+    return res.status(400).json({ message: 'Tarif client invalide.' });
+  }
   if (req.method === 'PATCH' && !Object.hasOwn(req.body, 'name')) return next();
   if (typeof req.body.name !== 'string' || !req.body.name.trim()) {
     return res.status(400).json({ field: 'name', message: 'Le nom du document est obligatoire pour enregistrer l’opportunité.' });
@@ -789,9 +798,9 @@ router.patch('/:entity/:id', validateOpportunityName, async (req, res) => {
     ]);
 
     if(tableName==='abstract_invoices')for(const k of ['amount','vat','crm_lines','invoice_id','type','invoice_number','invoice_year','account_id','locale','crm_vat_number'])forbiddenColumns.add(k)
-    if(tableName==='opportunities'&&('word_count' in req.body||'unit_price' in req.body)){
-      const old=(await query('SELECT word_count,unit_price FROM opportunities WHERE id=$1',[req.params.id])).rows[0]
-      req.body.amount=Math.round(Number(req.body.word_count??old?.word_count)*Number(req.body.unit_price??old?.unit_price)*100+1e-8)/100
+    if(tableName==='opportunities'&&('word_count' in req.body||'unit_price' in req.body||'forfait' in req.body)){
+      const old=(await query('SELECT word_count,unit_price,forfait FROM opportunities WHERE id=$1',[req.params.id])).rows[0]
+      req.body.amount = clientAmount({ ...old, ...req.body });
     }
     const updates = Object.entries(req.body)
       .filter(([key]) => columnNames.includes(key))
@@ -935,7 +944,7 @@ router.post('/opportunities/batch',async(req,res)=>{
     const rows=req.body.rows
     if(!Array.isArray(rows)||!rows.length)throw Error('Aucune ligne')
     const columns=(await getColumns('opportunities')).map(c=>c.column_name)
-    const allowed=['user_id','assigned_to','name','stage','word_count','unit_price','languages','out_date','customer_ref','task_type','subcontractant','subcontractant_unit_price','subcontractant_forfait']
+    const allowed=['user_id','assigned_to','name','stage','word_count','unit_price','forfait','background_info','languages','out_date','customer_ref','task_type','subcontractant','subcontractant_unit_price','subcontractant_forfait']
     const defaults=await applyCreateDefaults('opportunities',{},columns,req)
     db=await pool.connect()
     await db.query('BEGIN')
@@ -948,8 +957,8 @@ router.post('/opportunities/batch',async(req,res)=>{
       const cost=Number(data.subcontractant_unit_price||0)
       const flat=Number(data.subcontractant_forfait||0)
       if(typeof data.name !== 'string'||!data.name.trim())throw Error('Le nom du document est obligatoire pour enregistrer l’opportunité.')
-      if(!data.languages?.trim()||!Number.isSafeInteger(words)||![words,rate,cost,flat].every(n=>Number.isFinite(n)&&n>=0))throw Error('Vérifier le document, les langues et les prix')
-      data.amount=Math.round(words*rate*100+1e-8)/100
+      if(!data.languages?.trim()||!Number.isSafeInteger(words)||![words,rate,cost,flat,Number(data.forfait || 0)].every(n=>Number.isFinite(n)&&n>=0))throw Error('Vérifier le document, les langues et les prix')
+      data.amount = clientAmount(data);
       data.stwc1=words
       data.subcontractant_total=Math.round((flat||words*cost)*100+1e-8)/100
       const keys=Object.keys(data)
@@ -1062,7 +1071,9 @@ router.post('/:entity', validateOpportunityName, async (req, res) => {
         return res.status(400).json({ message: 'Le nombre de mots doit etre un entier positif ou nul.' });
       }
       rawPayload.word_count = wordCount;
-      if(rawPayload.unit_price!=null)rawPayload.amount=Math.round(wordCount*Number(rawPayload.unit_price)*100+1e-8)/100
+    }
+    if (tableName === 'opportunities' && (rawPayload.unit_price != null || rawPayload.forfait != null)) {
+      rawPayload.amount = clientAmount(rawPayload);
     }
 
     const payload = await applyCreateDefaults(

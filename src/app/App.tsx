@@ -25,6 +25,8 @@ import {
   Mail,
   Trash2,
   FileMinus2,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { refreshSession, logout } from './lib/auth';
 import wordsinvestLogo from '../assets/wordsinvest-logo.png';
@@ -342,7 +344,7 @@ const CREATE_VISIBLE_FIELDS: Record<string, string[]> = {
   ],
   opportunities: [
     'word_count', 'name', 'label', 'title', 'subject', 'account_id',
-    'stage','unit_price',
+    'stage','unit_price','forfait','background_info',
     'task_type', 'service_type', 'type', 'category', 'out_date', 'customer_ref',
   ],
   suppliers: [
@@ -3169,7 +3171,11 @@ function EditRecordModal({
       subcontractant_total:Number((Number(c.subcontractant_forfait)||words*rate).toFixed(2))}
   }
   const unchanged=(key:string)=>payload.mode==='edit'&&form[key]===payload.record[key]
-  const amount=unchanged('word_count')&&unchanged('unit_price')?Number(form.amount||0):Math.round(Number(form.word_count||0)*Number(form.unit_price||0)*100+1e-8)/100
+  const clientForfait = Number(form.forfait || 0);
+  const wordTotal = Number(form.word_count || 0) * Number(form.unit_price || 0);
+  const amount = unchanged('word_count') && unchanged('unit_price') && unchanged('forfait')
+    ? Number(form.amount || 0)
+    : Math.round((clientForfait > 0 ? clientForfait : wordTotal) * 100 + 1e-8) / 100;
   const documentNameRef = useRef<HTMLInputElement>(null);
   const [missingName, setMissingName] = useState(false);
   function submit(){
@@ -3182,6 +3188,7 @@ function EditRecordModal({
       documentNameRef.current?.scrollIntoView({ block: 'center' });
       return;
     }
+    if (clientForfait < 0 || Number(form.unit_price) < 0) return alert('Les tarifs client doivent être positifs ou nuls.');
     if(!selectedLanguages.length||selectedLanguages.some(x=>!x.trim()))return alert('Choisis une paire de langues.')
     const data={...form,amount}
     if(payload.mode==='edit'){
@@ -3266,6 +3273,32 @@ function EditRecordModal({
             </div>
           ) : null}
 
+          {payload.table === 'opportunities' && (
+            <div className="mb-5">
+              <label htmlFor="document-name" className="mb-2 block text-sm font-medium">
+                Nom du document <span className="text-rose-700">*</span>
+              </label>
+              <input
+                id="document-name"
+                ref={documentNameRef}
+                required
+                aria-invalid={missingName}
+                aria-describedby={missingName ? 'document-name-error' : undefined}
+                value={form.name ?? ''}
+                onChange={e => {
+                  setForm({ ...form, name: e.target.value });
+                  if (e.target.value.trim()) setMissingName(false);
+                }}
+                className="w-full rounded-2xl border border-[#E8E3DF] bg-white px-4 py-3 text-sm outline-none focus:border-[#8B0E3F] aria-invalid:border-rose-600 aria-invalid:bg-rose-50"
+              />
+              {missingName && (
+                <p id="document-name-error" role="alert" className="mt-2 text-sm text-rose-700">
+                  Le nom du document est obligatoire pour enregistrer l’opportunité.
+                </p>
+              )}
+            </div>
+          )}
+
           {['opportunities', 'abstract_invoices', 'invoices'].includes(payload.table) && (payload.mode === 'create'||payload.table==='opportunities') ? (
             <div className="mb-5">
               <label htmlFor="record-account" className="mb-2 block text-sm font-medium text-[#4E4E4E]">
@@ -3285,6 +3318,41 @@ function EditRecordModal({
               {accountOptionsError ? <p className="mt-2 text-sm text-rose-700">{accountOptionsError}</p> : null}
             </div>
           ) : null}
+
+          {payload.table === 'opportunities' && (
+            <div className="mb-5 grid gap-4 md:grid-cols-3">
+              {[
+                { key: 'word_count', label: 'Nombre de mots', step: '1' },
+                { key: 'unit_price', label: 'Prix au mot (€)', step: 'any' },
+                { key: 'forfait', label: 'Forfait client (€)', step: '0.01' },
+              ].map(({ key, label, step }) => (
+                <label key={key} className="text-sm font-medium text-[#4E4E4E]">
+                  {label}
+                  <input
+                    type="number"
+                    min="0"
+                    step={step}
+                    value={form[key] ?? ''}
+                    onChange={e => setForm({ ...form, [key]: e.target.value })}
+                    className="mt-2 block w-full rounded-2xl border border-[#E8E3DF] bg-white px-4 py-3 outline-none focus:border-[#8B0E3F]"
+                  />
+                </label>
+              ))}
+              <p className="text-sm text-[#6B6764] md:col-span-3">
+                Le forfait client remplace le calcul au mot pour chaque ligne.
+              </p>
+              <label className="text-sm font-medium text-[#4E4E4E] md:col-span-3">
+                Informations
+                <textarea
+                  rows={3}
+                  placeholder="Consignes, contexte ou précisions sur le document"
+                  value={form.background_info ?? ''}
+                  onChange={e => setForm({ ...form, background_info: e.target.value })}
+                  className="mt-2 block w-full rounded-2xl border border-[#E8E3DF] bg-white px-4 py-3 outline-none focus:border-[#8B0E3F]"
+                />
+              </label>
+            </div>
+          )}
 
           {payload.table === 'opportunities' &&
           opportunityLanguageConfig ? (
@@ -3404,33 +3472,7 @@ function EditRecordModal({
                     </label>
                   );
                 }
-                if (payload.table === 'opportunities' && name === 'name') {
-                  return (
-                    <div key={name} className="md:col-span-2">
-                      <label htmlFor="document-name" className="mb-2 block text-sm font-medium">
-                        Nom du document <span className="text-rose-700">*</span>
-                      </label>
-                      <input
-                        id="document-name"
-                        ref={documentNameRef}
-                        required
-                        aria-invalid={missingName}
-                        aria-describedby={missingName ? 'document-name-error' : undefined}
-                        value={value ?? ''}
-                        onChange={e => {
-                          setForm({ ...form, name: e.target.value });
-                          if (e.target.value.trim()) setMissingName(false);
-                        }}
-                        className="w-full rounded-2xl border border-[#E8E3DF] bg-white px-4 py-3 text-sm outline-none focus:border-[#8B0E3F] aria-invalid:border-rose-600 aria-invalid:bg-rose-50"
-                      />
-                      {missingName && (
-                        <p id="document-name-error" role="alert" className="mt-2 text-sm text-rose-700">
-                          Le nom du document est obligatoire pour enregistrer l’opportunité.
-                        </p>
-                      )}
-                    </div>
-                  );
-                }
+                if (payload.table === 'opportunities' && ['name','word_count','unit_price','forfait','background_info'].includes(name)) return null;
                 if(name==='stage')return <label key={name}>Étape<select className="block w-full rounded-xl border p-3" value={value||''} onChange={e=>setForm({...form,stage:e.target.value})}><option value="">Choisir</option>{Array.from(new Set([...OPPORTUNITY_STAGE_OPTIONS,value].filter(Boolean))).map(s=><option key={s}>{s}</option>)}</select></label>
 
                 if (name === 'assigned_to') {
@@ -3756,6 +3798,72 @@ function getOpportunityRowColors(row: OpportunityRow) {
 }
 
 
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Certains navigateurs refusent l’accès au presse-papiers même en HTTPS.
+  }
+
+  const previous = document.activeElement;
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.readOnly = true;
+  field.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
+  document.body.appendChild(field);
+  try {
+    field.focus({ preventScroll: true });
+    field.select();
+    field.setSelectionRange(0, text.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+    if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
+  }
+}
+
+function OpportunityCopy({ row }: { row: OpportunityRow }) {
+  const [copied, setCopied] = useState('');
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+
+  const id = String(row.id_opportunite ?? row._id);
+  const subject = ['#' + id, row.compte, row.opportunite].join(' – ');
+
+  async function copy(value: string) {
+    if (timer.current) clearTimeout(timer.current);
+    setCopied('');
+    if (!(await copyText(value))) {
+      window.prompt('Copie automatique bloquée. Copiez le texte sélectionné avec Ctrl+C ou ⌘C.', value);
+      return;
+    }
+    setCopied(value === id ? 'ID copié' : 'Objet copié');
+    timer.current = setTimeout(() => setCopied(''), 2000);
+  }
+
+  return (
+    <div className="inline-flex items-center gap-1" onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>
+      <button type="button" title="Copier uniquement le numéro ID" aria-label={'Copier le numéro ' + id}
+        className="rounded px-1 py-2 font-medium hover:underline" onClick={() => copy(id)}>
+        #{id}
+      </button>
+      <button type="button" title="Copier l’objet du mail" aria-label={'Copier l’objet du mail pour ' + id}
+        className="inline-flex items-center gap-1 rounded-lg bg-white/80 p-2 text-[#8B0E3F] hover:bg-white"
+        onClick={() => copy(subject)}>
+        {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
+        <span role="status" className="text-xs">{copied}</span>
+      </button>
+    </div>
+  );
+}
+
 function OpportunitiesQuickTable({
   rows,
   token,
@@ -3863,7 +3971,7 @@ function OpportunitiesQuickTable({
                       className="cursor-pointer border-t border-black/5 transition-opacity hover:opacity-90"
                     >
 
-                      <td className="p-3 whitespace-nowrap">#{row.id_opportunite} <button title="Copier l’objet du mail" onDoubleClick={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();navigator.clipboard.writeText('#'+row.id_opportunite+' – '+row.compte+' – '+row.opportunite).catch(()=>alert('Copie impossible'))}}>⧉</button></td>
+                      <td className="p-3 whitespace-nowrap"><OpportunityCopy row={row} /></td>
                       {[row.opportunite,row.compte,formatOpportunityDate(row._created_at),formatOpportunityDate(row._delivery_date),row.langues,row.montant,row.marge==null?'-':Number(row.marge).toFixed(1)+' %'].map((v,i)=><td key={i} className="p-3">{formatValue(v)}</td>)}
                       <td className="px-4 py-3">
                         <select

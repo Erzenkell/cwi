@@ -24,6 +24,7 @@ import {
   LockKeyhole,
   Mail,
   Trash2,
+  FileMinus2,
 } from 'lucide-react';
 import { refreshSession, logout } from './lib/auth';
 import wordsinvestLogo from '../assets/wordsinvest-logo.png';
@@ -342,7 +343,7 @@ const CREATE_VISIBLE_FIELDS: Record<string, string[]> = {
   opportunities: [
     'word_count', 'name', 'label', 'title', 'subject', 'account_id',
     'stage','unit_price',
-    'task_type', 'service_type', 'type', 'category', 'out_date',
+    'task_type', 'service_type', 'type', 'category', 'out_date', 'customer_ref',
   ],
   suppliers: [
     'first_name', 'last_name', 'name', 'company', 'company_name', 'business_name',
@@ -2244,7 +2245,7 @@ function InvoicesQuickTable({
                           onChange={() => toggleRow(row._id)}
                         />
                       </td>
-                      <td className="px-4 py-3">{(row as any)._type==='CreditNote'?'Avoir · ':''}{formatValue(row.reference)}</td>
+                      <td className="px-4 py-3">{formatValue(row.reference)}</td>
                       <td className="px-4 py-3">{formatValue(row.client)}</td>
                       <td className="px-4 py-3">{formatValue(row.montant)}</td>
                       <td className="px-4 py-3">{formatValue(row.tva)}</td>
@@ -2301,11 +2302,34 @@ function InvoicesQuickTable({
                             disabled={saving}
                             className="rounded-xl bg-[#8B0E3F] px-3 py-2 text-xs font-medium text-white hover:bg-[#6f0b32] disabled:opacity-50"
                           >
-                            Générer facture
+                            {(row as any)._type === 'CreditNote' ? 'Générer l’avoir' : 'Générer facture'}
                           </button>
-                          <button disabled={saving} onClick={async()=>{if(!confirm('Créer un avoir intégral pour '+row.reference+' ?'))return
-                            try{await api('/records/abstract_invoices',{method:'POST',body:JSON.stringify({_credit:row._id})},token);await onSaved()}catch(e){setError(String(e))}
-                          }}>Avoir</button>
+                          {(row as any)._type !== 'CreditNote' && (
+                            <button
+                              type="button"
+                              disabled={saving}
+                              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#8B0E3F]/40 bg-white px-3 py-2 text-xs font-semibold text-[#8B0E3F] transition-colors hover:border-[#8B0E3F] hover:bg-rose-50 focus-visible:ring-2 focus-visible:ring-[#8B0E3F] disabled:opacity-50"
+                              onClick={async () => {
+                                if (!confirm(`Créer un avoir intégral pour la facture ${row.reference} (${row.montant}) ?`)) return;
+                                setSavingRowId(row._id);
+                                setError(null);
+                                try {
+                                  await api('/records/abstract_invoices', {
+                                    method: 'POST',
+                                    body: JSON.stringify({ _credit: row._id }),
+                                  }, token);
+                                  await onSaved();
+                                } catch (e) {
+                                  setError(e instanceof Error ? e.message : 'Création de l’avoir impossible.');
+                                } finally {
+                                  setSavingRowId(null);
+                                }
+                              }}
+                            >
+                              <FileMinus2 className="size-4" aria-hidden="true" />
+                              Créer un avoir
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr></MonthRows>
@@ -2347,7 +2371,7 @@ function InvoiceGenerationModal({
   const [error, setError] = useState<string | null>(null);
 
   const [form, setForm] = useState({
-    invoice_number: invoice.reference?.startsWith('FA')
+    invoice_number: (invoice as any)._type === 'CreditNote' || invoice.reference?.startsWith('FA')
       ? invoice.reference
       : `FA ${invoice.reference}`,
     invoice_date: formatDateForInput(invoice.date_envoi) || new Date().toISOString().slice(0, 10),
@@ -2360,7 +2384,7 @@ function InvoiceGenerationModal({
   const [lines, setLines] = useState<InvoiceGenerationLine[]>(() =>
     invoices.flatMap((item:any) => item._lines?.length?item._lines.map((l:any)=>({...l,service_date:formatDateForInput(l.service_date),prestation:l.prestation+(l.word_count!=null?' · '+l.word_count+(item._locale==='en'?' words':' mots'):'')})):({
       service_date: formatDateForInput(item.date_envoi),
-      purchase_order: item.reference || '',
+      purchase_order: item._purchase_order || '',
       prestation: 'Traduction',
       document_name: item.reference || '',
       requester_name: '',
@@ -2499,6 +2523,7 @@ function InvoiceGenerationModal({
                 Numéro de facture
               </label>
               <input
+                readOnly={(invoice as any)._type === 'CreditNote'}
                 value={form.invoice_number}
                 onChange={(e) => setForm({ ...form, invoice_number: e.target.value })}
                 className="w-full rounded-2xl border border-slate-200 px-4 py-3 outline-none focus:border-indigo-400"
@@ -2582,7 +2607,7 @@ function InvoiceGenerationModal({
                     value={line.purchase_order}
                     onChange={(e) => updateLine(index, { purchase_order: e.target.value })}
                     className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                    placeholder="Commande"
+                    placeholder="PON client"
                   />
 
                   <input
@@ -3145,11 +3170,18 @@ function EditRecordModal({
   }
   const unchanged=(key:string)=>payload.mode==='edit'&&form[key]===payload.record[key]
   const amount=unchanged('word_count')&&unchanged('unit_price')?Number(form.amount||0):Math.round(Number(form.word_count||0)*Number(form.unit_price||0)*100+1e-8)/100
+  const documentNameRef = useRef<HTMLInputElement>(null);
+  const [missingName, setMissingName] = useState(false);
   function submit(){
     if(saving)return
     if(billing)return onSave({...form,_month:month,vat:form.vat??20,locale:form.locale||'fr'})
     if(payload.table!=='opportunities')return onSave(form)
-    if(payload.mode==='create'&&!selectedLanguages.length&&!form.name&&!form._account_id)return onClose()
+    if (!String(form.name ?? '').trim()) {
+      setMissingName(true);
+      documentNameRef.current?.focus();
+      documentNameRef.current?.scrollIntoView({ block: 'center' });
+      return;
+    }
     if(!selectedLanguages.length||selectedLanguages.some(x=>!x.trim()))return alert('Choisis une paire de langues.')
     const data={...form,amount}
     if(payload.mode==='edit'){
@@ -3159,7 +3191,11 @@ function EditRecordModal({
     }
     onSave({...data,_lines:selectedLanguages.map((_,i)=>line(i))},selectedLanguages)
   }
-  const close=payload.table==='opportunities'?submit:onClose
+  const close = () => {
+    if (payload.table !== 'opportunities' ||
+        (payload.mode === 'create' && form === payload.record && !selectedLanguages.length)) return onClose();
+    submit();
+  };
 
   const opportunityLanguageConfig =
     payload.table === 'opportunities'
@@ -3323,7 +3359,7 @@ function EditRecordModal({
               <input className="border p-2" placeholder="Nom du demandeur" value={form._requester||''} onChange={e=>setForm({...form,_requester:e.target.value})}/>
             </div>
             {available.message||(!available.lines.length?'Aucune ligne disponible':<label><input type="checkbox" checked={ids.length===available.lines.length} onChange={e=>setForm({...form,_ids:e.target.checked?available.lines.map((l:any)=>l.id):[]})}/> Tout sélectionner</label>)}
-            {available.lines.map((l:any)=><label className="block" key={l.id}><input type="checkbox" checked={ids.includes(l.id)} onChange={e=>setForm({...form,_ids:e.target.checked?[...ids,l.id]:ids.filter(id=>id!==l.id)})}/> #{l.id} · {l.name} · {l.languages} · {l.word_count} mots · {formatCurrency(Number(l.amount))}</label>)}
+            {available.lines.map((l:any)=><label className="block" key={l.id}><input type="checkbox" checked={ids.includes(l.id)} onChange={e=>setForm({...form,_ids:e.target.checked?[...ids,l.id]:ids.filter(id=>id!==l.id)})}/> #{l.id} · {l.name}{l.customer_ref?.trim() && <strong> · PON {l.customer_ref}</strong>} · {l.languages} · {l.word_count} mots · {formatCurrency(Number(l.amount))}</label>)}
             <strong>Total HT {formatCurrency(available.lines.reduce((s:number,l:any)=>s+(ids.includes(l.id)?Number(l.amount):0),0))}</strong>
           </div>}
           {supplierOptionsError}
@@ -3353,6 +3389,48 @@ function EditRecordModal({
                 const name = column.column_name;
                 const readOnly = isReadOnlyColumn(name);
                 const value = form[name];
+                if (name === 'customer_ref' || name === 'purchase_order') {
+                  return (
+                    <label key={name} className="text-sm font-medium text-[#4E4E4E]">
+                      {name === 'customer_ref' ? 'Numéro de commande client (PON)' : 'PON pour les lignes sans numéro de commande'}
+                      <input
+                        type="text"
+                        maxLength={255}
+                        placeholder="Facultatif"
+                        value={value ?? ''}
+                        onChange={e => setForm({ ...form, [name]: e.target.value })}
+                        className="mt-2 block w-full rounded-2xl border border-[#E8E3DF] bg-white px-4 py-3 outline-none focus:border-[#8B0E3F]"
+                      />
+                    </label>
+                  );
+                }
+                if (payload.table === 'opportunities' && name === 'name') {
+                  return (
+                    <div key={name} className="md:col-span-2">
+                      <label htmlFor="document-name" className="mb-2 block text-sm font-medium">
+                        Nom du document <span className="text-rose-700">*</span>
+                      </label>
+                      <input
+                        id="document-name"
+                        ref={documentNameRef}
+                        required
+                        aria-invalid={missingName}
+                        aria-describedby={missingName ? 'document-name-error' : undefined}
+                        value={value ?? ''}
+                        onChange={e => {
+                          setForm({ ...form, name: e.target.value });
+                          if (e.target.value.trim()) setMissingName(false);
+                        }}
+                        className="w-full rounded-2xl border border-[#E8E3DF] bg-white px-4 py-3 text-sm outline-none focus:border-[#8B0E3F] aria-invalid:border-rose-600 aria-invalid:bg-rose-50"
+                      />
+                      {missingName && (
+                        <p id="document-name-error" role="alert" className="mt-2 text-sm text-rose-700">
+                          Le nom du document est obligatoire pour enregistrer l’opportunité.
+                        </p>
+                      )}
+                    </div>
+                  );
+                }
                 if(name==='stage')return <label key={name}>Étape<select className="block w-full rounded-xl border p-3" value={value||''} onChange={e=>setForm({...form,stage:e.target.value})}><option value="">Choisir</option>{Array.from(new Set([...OPPORTUNITY_STAGE_OPTIONS,value].filter(Boolean))).map(s=><option key={s}>{s}</option>)}</select></label>
 
                 if (name === 'assigned_to') {
@@ -3437,7 +3515,7 @@ function EditRecordModal({
                 return (
                   <div key={name}>
                     <label className="mb-2 block text-sm font-medium text-[#4E4E4E]">
-                      {name==='purchase_order'?'Numéro de commande (PON)':getFieldLabel(name)} {/price|amount|rate|forfait|budget|revenue/.test(name)?' (€)':''}
+                      {getFieldLabel(name)} {/price|amount|rate|forfait|budget|revenue/.test(name)?' (€)':''}
                     </label>
 
                     <input

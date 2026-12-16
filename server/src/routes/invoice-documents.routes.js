@@ -47,8 +47,9 @@ router.post('/:id/generate-pdf', async (req, res) => {
     const en=invoice.locale==='en'
     const credit=invoice.type==='CreditNote'
 
-    const invoiceNumber =
-      data.invoice_number ||
+    const invoiceNumber = credit
+      ? `AV-${invoice.invoice_year}-${String(invoice.invoice_number).padStart(3, '0')}`
+      : data.invoice_number ||
       `FA ${invoice.invoice_year || new Date().getFullYear()}-${String(invoice.invoice_number || invoice.id).padStart(4, '0')}`;
 
     const invoiceDate = data.invoice_date || invoice.sent_date || invoice.created_at;
@@ -57,10 +58,10 @@ router.post('/:id/generate-pdf', async (req, res) => {
 
     const lines = Array.isArray(data.lines) && data.lines.length > 0
       ? data.lines
-      : [
+      : invoice.crm_lines?.length ? invoice.crm_lines : [
           {
             service_date: data.service_date || '',
-            purchase_order: data.purchase_order || '',
+            purchase_order: data.purchase_order || invoice.purchase_order || '',
             prestation: data.prestation || 'Traduction',
             document_name: data.document_name || '',
             requester_name: data.requester_name || '',

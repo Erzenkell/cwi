@@ -64,6 +64,16 @@ await query(`
   ALTER TABLE opportunities ADD COLUMN IF NOT EXISTS subcontractant_total_paid boolean DEFAULT false,
     ADD COLUMN IF NOT EXISTS subcontractant2_total_paid boolean DEFAULT false,
     ADD COLUMN IF NOT EXISTS reader_total_paid boolean DEFAULT false;
+  DO $$
+  BEGIN
+    IF EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema=current_schema() AND table_name='invoice_opportunities'
+        AND column_name='order_number' AND character_maximum_length < 255
+    ) THEN
+      ALTER TABLE invoice_opportunities ALTER COLUMN order_number TYPE varchar(255);
+    END IF;
+  END $$;
   ALTER TABLE abstract_invoices ADD COLUMN IF NOT EXISTS crm_lines jsonb,
     ADD COLUMN IF NOT EXISTS crm_vat_number text;
 `);

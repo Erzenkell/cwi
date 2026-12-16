@@ -428,13 +428,23 @@ async function createPrimaryContactForAccount(
   return contact.id;
 }
 
+// Conserver les liens historiques, mais retirer les factures intégralement créditées du contrôle.
+const activeInvoiceForOpportunity = `EXISTS (
+  SELECT 1 FROM invoice_opportunities link
+  WHERE link.opportunity_id = o.id AND link.deleted_at IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM abstract_invoices credit
+      WHERE credit.invoice_id = link.invoice_id AND credit.type = 'CreditNote'
+    )
+)`;
+
 async function billable(db,account,month){
   if(!/^\d{4}-(0[1-9]|1[012])$/.test(month))throw Error('Mois invalide')
-  return (await db.query(`SELECT o.id,o.name,o.languages,o.word_count,o.amount,o.task_type,o.out_date,o.created_at,o.currency
+  return (await db.query(`SELECT o.id,o.name,o.customer_ref,o.languages,o.word_count,o.amount,o.task_type,o.out_date,o.created_at,o.currency
     FROM opportunities o WHERE EXISTS(SELECT FROM account_opportunities a WHERE a.account_id=$1 AND a.opportunity_id=o.id AND a.deleted_at IS NULL)
     AND o.created_at >= $2::date AND o.created_at < $2::date + interval '1 month'
     AND o.deleted_at IS NULL AND lower(coalesce(o.stage,'')) NOT IN ('facturé','facturée','facture','facturee')
-    AND NOT EXISTS(SELECT FROM invoice_opportunities i WHERE i.opportunity_id=o.id AND i.deleted_at IS NULL)
+    AND NOT ${activeInvoiceForOpportunity}
     ORDER BY o.id`,[account,month+'-01'])).rows
 }
 router.get('/options/billable',async(req,res)=>{
@@ -743,7 +753,16 @@ router.get('/:entity/:id', async (req, res) => {
   }
 });
 
-router.patch('/:entity/:id', async (req, res) => {
+function validateOpportunityName(req, res, next) {
+  if (req.params.entity !== 'opportunities') return next();
+  if (req.method === 'PATCH' && !Object.hasOwn(req.body, 'name')) return next();
+  if (typeof req.body.name !== 'string' || !req.body.name.trim()) {
+    return res.status(400).json({ field: 'name', message: 'Le nom du document est obligatoire pour enregistrer l’opportunité.' });
+  }
+  next();
+}
+
+router.patch('/:entity/:id', validateOpportunityName, async (req, res) => {
   try {
     const tableName = resolveTable(req.params.entity);
 
@@ -916,7 +935,7 @@ router.post('/opportunities/batch',async(req,res)=>{
     const rows=req.body.rows
     if(!Array.isArray(rows)||!rows.length)throw Error('Aucune ligne')
     const columns=(await getColumns('opportunities')).map(c=>c.column_name)
-    const allowed=['user_id','assigned_to','name','stage','word_count','unit_price','languages','out_date','task_type','subcontractant','subcontractant_unit_price','subcontractant_forfait']
+    const allowed=['user_id','assigned_to','name','stage','word_count','unit_price','languages','out_date','customer_ref','task_type','subcontractant','subcontractant_unit_price','subcontractant_forfait']
     const defaults=await applyCreateDefaults('opportunities',{},columns,req)
     db=await pool.connect()
     await db.query('BEGIN')
@@ -928,7 +947,8 @@ router.post('/opportunities/batch',async(req,res)=>{
       const rate=Number(data.unit_price||0)
       const cost=Number(data.subcontractant_unit_price||0)
       const flat=Number(data.subcontractant_forfait||0)
-      if(!data.name?.trim()||!data.languages?.trim()||!Number.isSafeInteger(words)||![words,rate,cost,flat].every(n=>Number.isFinite(n)&&n>=0))throw Error('Vérifier le document, les langues et les prix')
+      if(typeof data.name !== 'string'||!data.name.trim())throw Error('Le nom du document est obligatoire pour enregistrer l’opportunité.')
+      if(!data.languages?.trim()||!Number.isSafeInteger(words)||![words,rate,cost,flat].every(n=>Number.isFinite(n)&&n>=0))throw Error('Vérifier le document, les langues et les prix')
       data.amount=Math.round(words*rate*100+1e-8)/100
       data.stwc1=words
       data.subcontractant_total=Math.round((flat||words*cost)*100+1e-8)/100
@@ -949,7 +969,7 @@ router.post('/opportunities/batch',async(req,res)=>{
   }finally{db?.release()}
 })
 
-router.post('/:entity', async (req, res) => {
+router.post('/:entity', validateOpportunityName, async (req, res) => {
   let transactionClient;
   try {
     const tableName = resolveTable(req.params.entity);
@@ -1111,7 +1131,10 @@ router.post('/:entity', async (req, res) => {
         if(![0,20].includes(vat)||(!vat&&!vatId?.trim()))throw Error('Vérifier le numéro de TVA du compte')
         if(rows.some(o=>o.currency&&o.currency!=='EUR'))throw Error('Devise incompatible')
         const lines=rows.map(o=>({id:o.id,document_name:o.name,service_date:o.out_date||o.created_at,language_pair:o.languages,
-          requester_name:req.body._requester||'',purchase_order:payload.purchase_order||'',word_count:o.word_count,prestation:o.task_type||'Traduction',price_ht:Number(o.amount)}))
+          requester_name:req.body._requester||'',purchase_order:o.customer_ref?.trim() || payload.purchase_order?.trim() || '',word_count:o.word_count,prestation:o.task_type||'Traduction',price_ht:Number(o.amount)}))
+        // Seul un PON commun à toutes les lignes peut figurer en tête de facture.
+        const orders = new Set(lines.map(line => line.purchase_order));
+        payload.purchase_order = orders.size === 1 ? lines[0].purchase_order : null;
         Object.assign(payload,{crm_lines:JSON.stringify(lines),crm_vat_number:vat?null:vatId,locale:req.body.locale==='en'?'en':'fr',vat,
           amount:rows.reduce((s,o)=>s+Math.round(Number(o.amount)*100),0)/100})
       }
@@ -1179,7 +1202,19 @@ router.post('/:entity', async (req, res) => {
       values
     );
 
-    if(tableName==='abstract_invoices'&&!req.body._credit){
+    if (tableName === 'abstract_invoices' && req.body._credit) {
+      await transactionClient.query(`
+        UPDATE opportunities o
+        SET stage = 'Livrée', updated_at = NOW()
+        WHERE o.deleted_at IS NULL
+          AND EXISTS (
+            SELECT 1 FROM invoice_opportunities source
+            WHERE source.invoice_id = $1 AND source.opportunity_id = o.id
+              AND source.deleted_at IS NULL
+          )
+          AND NOT ${activeInvoiceForOpportunity}
+      `, [result.rows[0].invoice_id]);
+    } else if (tableName === 'abstract_invoices') {
       for(const l of result.rows[0].crm_lines){
         await transactionClient.query('INSERT INTO invoice_opportunities(invoice_id,opportunity_id,"from",words_count,order_number) VALUES ($1,$2,$3,$4,$5)',[result.rows[0].id,l.id,l.requester_name,l.word_count,l.purchase_order])
         await transactionClient.query("UPDATE opportunities SET stage='Facturé',updated_at=now() WHERE id=$1",[l.id])

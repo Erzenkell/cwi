@@ -441,8 +441,10 @@ async function invoicesView(term) {
       ${paymentDateColumn ? `'${paymentDateColumn}'` : 'NULL'} AS _date_paiement_column,
       ${paidColumn ? `'${paidColumn}'` : 'NULL'} AS _paid_column,
 
-      ai.created_at AS _created_at,ai.crm_lines AS _lines,ai.locale AS _locale,ai.vat AS _vat,ai.type AS _type,
-      ${referenceExpr} AS reference,
+      ai.created_at AS _created_at,ai.purchase_order AS _purchase_order,ai.crm_lines AS _lines,ai.locale AS _locale,ai.vat AS _vat,ai.type AS _type,
+      CASE WHEN ai.type = 'CreditNote' THEN
+        CONCAT('AV-', ai.invoice_year, '-', LPAD(ai.invoice_number::text, GREATEST(3, LENGTH(ai.invoice_number::text)), '0'))
+      ELSE ${referenceExpr} END AS reference,
       ${clientExpr} AS client,
       ${moneyExpr('ai', ai, ['amount', 'total_ttc', 'total', 'total_amount'])} AS montant,
       ${percentExpr('ai', ai, ['vat', 'vat_rate', 'tax_rate'])} AS tva,
